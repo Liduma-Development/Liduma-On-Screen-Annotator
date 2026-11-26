@@ -11,6 +11,11 @@ It provides:
 
 ## Changelog
 
+### 2026-11-27 — Desktop Launcher (`losa.desktop`) Fix for KDE System Menu & Packages
+- Fixed `assets/losa.desktop` (`Exec=/usr/bin/losa`, `StartupNotify=false`, `Version=1.0`).
+- Updated `install.sh` to rewrite `Exec=` to the exact installed path (`$HOME/.local/bin/losa` or `/usr/local/bin/losa`) and refresh `update-desktop-database` and `kbuildsycoca6`.
+- Added `DEBIAN/postinst` (`packaging/build-packages.sh`) and `%post` / `%postun` (`packaging/losa.spec`) to refresh the desktop database on `.deb` and `.rpm` install.
+
 ### 2026-11-27 — X11 `grab_keyboard` & Wayland `configure` Exclusive Keyboard Fix
 - Added X11 `grab_keyboard` / `ungrab_keyboard` (`GrabMode::ASYNC`) in `src/x11_overlay.rs` so Draw mode exclusively captures keyboard input on X11/XWayland as well as Wayland.
 - Re-asserted `KeyboardInteractivity::Exclusive` during Wayland `LayerShellHandler::configure` (`src/overlay.rs`) when Draw mode is active.

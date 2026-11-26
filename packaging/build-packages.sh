@@ -40,6 +40,15 @@ install -Dm644 "$ROOT_DIR/assets/losa.desktop" "$DEB_STAGE/usr/share/application
 install -Dm644 "$ROOT_DIR/assets/losa-logo.png" "$DEB_STAGE/usr/share/icons/hicolor/512x512/apps/losa.png"
 install -Dm644 "$ROOT_DIR/assets/losa-logo.svg" "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps/losa.svg"
 
+cat >"$DEB_STAGE/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+fi
+EOF
+chmod 755 "$DEB_STAGE/DEBIAN/postinst"
+
 cat >"$DEB_STAGE/DEBIAN/control" <<EOF
 Package: losa
 Version: ${VERSION}

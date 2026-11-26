@@ -1,10 +1,12 @@
 [Desktop Entry]
+Version=1.0
 Type=Application
 Name=Losa
 GenericName=On-Screen Annotator
 Comment=Fast Linux on-screen annotator with under-cursor dot pointer and TUI
-Exec=losa
+Exec=/usr/bin/losa
 Icon=losa
 Terminal=false
+StartupNotify=false
 Categories=Graphics;Utility;
 Keywords=annotate;draw;screen;presentation;wayland;x11;

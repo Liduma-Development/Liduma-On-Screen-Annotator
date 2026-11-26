@@ -27,3 +27,13 @@ install -Dm644 %{_sourcedir}/losa-logo.svg %{buildroot}%{_datadir}/icons/hicolor
 %{_datadir}/applications/losa.desktop
 %{_datadir}/icons/hicolor/512x512/apps/losa.png
 %{_datadir}/icons/hicolor/scalable/apps/losa.svg
+
+%post
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database %{_datadir}/applications >/dev/null 2>&1 || true
+fi
+
+%postun
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database %{_datadir}/applications >/dev/null 2>&1 || true
+fi
