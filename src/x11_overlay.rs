@@ -13,6 +13,7 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
 
 use crate::canvas::{
     indicator_bounds, render_eraser_trail, render_pointer_indicator, CanvasState, EraserMode,
@@ -123,13 +124,16 @@ pub fn run_x11_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> 
         .map_err(|e| e.to_string())?;
 
     conn.map_window(window).map_err(|e| e.to_string())?;
-    let _ = conn.grab_keyboard(
+    let _ = conn.sync();
+    if let Ok(cookie) = conn.grab_keyboard(
         false,
         window,
         x11rb::CURRENT_TIME,
         GrabMode::ASYNC,
         GrabMode::ASYNC,
-    );
+    ) {
+        let _ = cookie.reply();
+    }
     let _ = conn.flush();
 
     let cfg = load_config();
@@ -690,7 +694,25 @@ impl X11App {
                     e.height,
                 );
             }
+            Event::MapNotify(_) if !self.passthrough => {
+                let _ = self.conn.grab_keyboard(
+                    false,
+                    self.window,
+                    x11rb::CURRENT_TIME,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                );
+            }
             Event::ButtonPress(e) => {
+                if !self.passthrough {
+                    let _ = self.conn.grab_keyboard(
+                        false,
+                        self.window,
+                        x11rb::CURRENT_TIME,
+                        GrabMode::ASYNC,
+                        GrabMode::ASYNC,
+                    );
+                }
                 let (x, y) = (e.event_x as f32, e.event_y as f32);
                 match e.detail {
                     1 => {
@@ -768,10 +790,99 @@ impl X11App {
                 }
             }
             Event::KeyPress(e) => {
+                if let Some(target_action) = self.rebinding {
+                    if e.detail == 9 {
+                        self.rebinding = None;
+                        self.committed_dirty = true;
+                        self.needs_redraw = true;
+                        return;
+                    }
+                    if is_x11_modifier_keycode(e.detail) {
+                        return;
+                    }
+                    if let Some(key_name) = x11_keycode_to_shortcut(e.detail, e.state.into()) {
+                        self.rebinding = None;
+                        match target_action {
+                            ShortcutAction::TogglePassthrough => {
+                                self.config.shortcuts.toggle_passthrough = key_name;
+                            }
+                            ShortcutAction::ToggleCursorDot => {
+                                self.config.shortcuts.toggle_cursor_dot = key_name;
+                            }
+                            ShortcutAction::ToggleHud => {
+                                self.config.shortcuts.toggle_hud = key_name;
+                            }
+                            ShortcutAction::OpenSettings => {
+                                self.config.shortcuts.open_settings = key_name;
+                            }
+                            ShortcutAction::Undo => self.config.shortcuts.undo = key_name,
+                            ShortcutAction::Redo => self.config.shortcuts.redo = key_name,
+                            ShortcutAction::Clear => self.config.shortcuts.clear = key_name,
+                            ShortcutAction::Quit => self.config.shortcuts.quit = key_name,
+                        }
+                        save_config(&self.config);
+                        self.committed_dirty = true;
+                        self.needs_redraw = true;
+                    }
+                    return;
+                }
+
+                if let Some(name) = x11_keycode_to_shortcut(e.detail, e.state.into()) {
+                    let sc = &self.config.shortcuts;
+                    if name.eq_ignore_ascii_case(&sc.toggle_passthrough) || e.detail == 9 {
+                        self.set_passthrough(!self.passthrough);
+                        return;
+                    }
+                    if name.eq_ignore_ascii_case(&sc.toggle_cursor_dot) {
+                        self.config.show_cursor_dot = !self.config.show_cursor_dot;
+                        save_config(&self.config);
+                        self.committed_dirty = true;
+                        self.needs_redraw = true;
+                        return;
+                    }
+                    if name.eq_ignore_ascii_case(&sc.toggle_hud) {
+                        self.config.hide_hud = !self.config.hide_hud;
+                        save_config(&self.config);
+                        self.committed_dirty = true;
+                        self.needs_redraw = true;
+                        return;
+                    }
+                    if name.eq_ignore_ascii_case(&sc.open_settings) {
+                        self.settings_open = !self.settings_open;
+                        self.committed_dirty = true;
+                        self.needs_redraw = true;
+                        return;
+                    }
+                    if name.eq_ignore_ascii_case(&sc.quit) {
+                        self.exit = true;
+                        return;
+                    }
+                    if name.eq_ignore_ascii_case(&sc.undo) {
+                        if self.canvas.undo() {
+                            self.committed_dirty = true;
+                            self.needs_redraw = true;
+                        }
+                        return;
+                    }
+                    if name.eq_ignore_ascii_case(&sc.redo) {
+                        if self.canvas.redo() {
+                            self.committed_dirty = true;
+                            self.needs_redraw = true;
+                        }
+                        return;
+                    }
+                    if name.eq_ignore_ascii_case(&sc.clear) {
+                        if self.canvas.clear() {
+                            self.committed_dirty = true;
+                            self.needs_redraw = true;
+                        }
+                        return;
+                    }
+                }
+
                 // Standard evdev keycodes (+8 offset in X11)
                 match e.detail {
                     9 | 23 => self.set_passthrough(!self.passthrough), // Esc, Tab
-                    24 => self.exit = true,                             // q
                     10 => self.select_tool(Tool::Pen),                  // 1
                     11 => self.select_tool(Tool::Highlighter),          // 2
                     12 => self.select_tool(Tool::Arrow),                // 3
@@ -781,25 +892,13 @@ impl X11App {
                     16 => self.select_tool(Tool::Eraser),               // 7
                     34 | 20 => {
                         self.canvas.width = (self.canvas.width - 1.0).clamp(1.0, 32.0);
-                                    self.needs_redraw = true;
+                        self.needs_redraw = true;
                     }
                     35 | 21 => {
                         self.canvas.width = (self.canvas.width + 1.0).clamp(1.0, 32.0);
-                                    self.needs_redraw = true;
+                        self.needs_redraw = true;
                     }
-                    30 => {
-                        if self.canvas.undo() {
-                            self.committed_dirty = true;
-                            self.needs_redraw = true;
-                        }
-                    }
-                    27 => {
-                        if self.canvas.redo() {
-                            self.committed_dirty = true;
-                            self.needs_redraw = true;
-                        }
-                    }
-                    54 | 119 => {
+                    119 => {
                         if self.canvas.clear() {
                             self.committed_dirty = true;
                             self.needs_redraw = true;
@@ -935,4 +1034,79 @@ impl X11App {
         }
         true
     }
+}
+
+fn is_x11_modifier_keycode(code: u8) -> bool {
+    matches!(code, 37 | 50 | 62 | 64 | 66 | 105 | 108 | 133 | 134)
+}
+
+fn x11_keycode_to_shortcut(code: u8, state: u16) -> Option<String> {
+    let base = match code {
+        23 => "Tab",
+        65 => "Space",
+        36 => "Enter",
+        22 => "BackSpace",
+        119 => "Delete",
+        113 => "Left",
+        114 => "Right",
+        111 => "Up",
+        116 => "Down",
+        24 => "q",
+        25 => "w",
+        26 => "e",
+        27 => "r",
+        28 => "t",
+        29 => "y",
+        30 => "u",
+        31 => "i",
+        32 => "o",
+        33 => "p",
+        38 => "a",
+        39 => "s",
+        40 => "d",
+        41 => "f",
+        42 => "g",
+        43 => "h",
+        44 => "j",
+        45 => "k",
+        46 => "l",
+        52 => "z",
+        53 => "x",
+        54 => "c",
+        55 => "v",
+        56 => "b",
+        57 => "n",
+        58 => "m",
+        59 => ",",
+        60 => ".",
+        61 => "/",
+        67 => "F1",
+        68 => "F2",
+        69 => "F3",
+        70 => "F4",
+        71 => "F5",
+        72 => "F6",
+        73 => "F7",
+        74 => "F8",
+        75 => "F9",
+        76 => "F10",
+        95 => "F11",
+        96 => "F12",
+        _ => return None,
+    };
+    let ctrl = (state & (1 << 2)) != 0;
+    let alt = (state & (1 << 3)) != 0;
+    let shift = (state & 1) != 0;
+    let mut out = String::new();
+    if ctrl {
+        out.push_str("Ctrl+");
+    }
+    if alt {
+        out.push_str("Alt+");
+    }
+    if shift && base.len() > 1 {
+        out.push_str("Shift+");
+    }
+    out.push_str(base);
+    Some(out)
 }
