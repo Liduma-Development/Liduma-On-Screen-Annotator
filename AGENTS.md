@@ -11,6 +11,11 @@ It provides:
 
 ## Changelog
 
+### 2026-11-27 — X11 `grab_keyboard` & Wayland `configure` Exclusive Keyboard Fix
+- Added X11 `grab_keyboard` / `ungrab_keyboard` (`GrabMode::ASYNC`) in `src/x11_overlay.rs` so Draw mode exclusively captures keyboard input on X11/XWayland as well as Wayland.
+- Re-asserted `KeyboardInteractivity::Exclusive` during Wayland `LayerShellHandler::configure` (`src/overlay.rs`) when Draw mode is active.
+- Verified `losa.desktop` is packaged in `.deb` (`/usr/share/applications/losa.desktop`) and `.rpm` (`%{_datadir}/applications/losa.desktop`).
+
 ### 2026-11-27 — Packaging (`.deb`, `.rpm`, `.tar.gz`), Standalone Clone `install.sh`, & GitHub Pre-release
 - Added `packaging/losa.spec` and `packaging/build-packages.sh` to build `.tar.gz`, `.deb` (via `dpkg-deb` or `ar`+`tar` fallback), and `.rpm` (via `rpmbuild`) packages.
 - Updated `install.sh` to automatically clone the GitHub repository into a temporary directory when run standalone (e.g., `curl ... | bash`), while still supporting in-repo execution.

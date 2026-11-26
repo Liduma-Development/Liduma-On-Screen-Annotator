@@ -1688,6 +1688,10 @@ impl LayerShellHandler for LosaApp {
         }
         self.configured = true;
         self.update_input_region();
+        if !self.passthrough {
+            self.layer_surface
+                .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        }
         self.committed_dirty = true;
         self.needs_redraw = true;
         self.draw(qh);

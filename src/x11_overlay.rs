@@ -9,7 +9,7 @@ use x11rb::protocol::shape::{self, SO, SK};
 use x11rb::protocol::xfixes;
 use x11rb::protocol::xproto::{
     self, AtomEnum, ColormapAlloc, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask,
-    ImageFormat, PropMode, Rectangle, VisualClass, WindowClass,
+    GrabMode, ImageFormat, PropMode, Rectangle, VisualClass, WindowClass,
 };
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
@@ -123,7 +123,13 @@ pub fn run_x11_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> 
         .map_err(|e| e.to_string())?;
 
     conn.map_window(window).map_err(|e| e.to_string())?;
-    let _ = conn.set_input_focus(xproto::InputFocus::POINTER_ROOT, window, x11rb::CURRENT_TIME);
+    let _ = conn.grab_keyboard(
+        false,
+        window,
+        x11rb::CURRENT_TIME,
+        GrabMode::ASYNC,
+        GrabMode::ASYNC,
+    );
     let _ = conn.flush();
 
     let cfg = load_config();
@@ -200,6 +206,7 @@ pub fn run_x11_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> 
         std::thread::sleep(Duration::from_millis(4));
     }
 
+    let _ = app.conn.ungrab_keyboard(x11rb::CURRENT_TIME);
     let _ = app.conn.free_gc(app.gc);
     let _ = app.conn.free_pixmap(app.pixmap);
     let _ = app.conn.destroy_window(app.window);
@@ -414,11 +421,15 @@ impl X11App {
         self.canvas.active = None;
         self.drawing_button = false;
         self.update_input_shape();
-        if !passthrough {
-            let _ = self.conn.set_input_focus(
-                xproto::InputFocus::POINTER_ROOT,
+        if passthrough {
+            let _ = self.conn.ungrab_keyboard(x11rb::CURRENT_TIME);
+        } else {
+            let _ = self.conn.grab_keyboard(
+                false,
                 self.window,
                 x11rb::CURRENT_TIME,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
             );
         }
         self.committed_dirty = true;
