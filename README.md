@@ -1,0 +1,118 @@
+# Losa — Liduma On Screen Annotator
+
+**Losa** is a fast, lightweight, Linux-first on-screen annotator written in **Rust**. It lets you draw directly over your desktop using a native Wayland layer-shell overlay, features a **macOS-style dot draw pointer** that tracks your cursor hotspot, automatically adopts your **system theme accent color** (e.g., KDE Plasma `kdeglobals` orange), and includes a **TUI** (`ratatui`) for remote control, live desktop preview, and terminal scratchpad drawing.
+
+---
+
+## Features
+
+- **Native Wayland Overlay (`zwlr_layer_shell_v1`)** — Transparent, always-on-top overlay with anti-aliased `tiny-skia` rendering (works on KDE Plasma, Hyprland, Sway, River, Niri, etc.).
+- **macOS-Style Dot Pointer** — Replaces the standard arrow in Draw mode with a crisp, brush-sized colored dot + contrasting ring centered on the cursor hotspot.
+- **System Theme Integration** — Automatically reads your KDE Plasma `AccentColor` and `ColorScheme` from `~/.config/kdeglobals` (with `LOSA_ACCENT=#RRGGBB` override and orange `#E9643A` fallback).
+- **Click-Through (Passthrough) Mode** — Toggle between **DRAW** and **PASS** (`Tab` / `Esc` / HUD pill / `losa toggle`). In passthrough mode, clicks pass through to your desktop windows while keeping the floating HUD pill clickable.
+- **7 Drawing Tools**:
+  - `1` **Pen** (smooth Bezier freehand)
+  - `2` **Highlighter** (semi-transparent wide marker)
+  - `3` **Arrow** (straight line with arrowhead)
+  - `4` **Line**
+  - `5` **Rect**
+  - `6` **Circle**
+  - `7` **Eraser**
+- **Interactive TUI (`losa tui`)**:
+  - Connects to the running desktop overlay over a Unix socket (`$XDG_RUNTIME_DIR/losa.sock`).
+  - Displays a live preview of your desktop annotations, tool/palette controls, and can launch/stop the overlay.
+  - Includes a **TUI Scratchpad** tab (`Tab`) for drawing directly inside the terminal with mouse drag.
+- **CLI & Global Shortcut Support** — `losa toggle`, `losa undo`, `losa redo`, `losa clear`, `losa status`, `losa quit`.
+
+---
+
+## Installation
+
+### Prerequisites
+
+- **Rust** toolchain (`cargo`, `rustc`)
+- A **Wayland** compositor supporting `zwlr_layer_shell_v1` (e.g., KDE Plasma Wayland, Hyprland, Sway)
+
+### Build from source
+
+```bash
+git clone https://github.com/<your-username>/Liduma-On-Screen-Annotator.git
+cd Liduma-On-Screen-Annotator
+cargo build --release
+```
+
+Install to your PATH:
+
+```bash
+cargo install --path .
+```
+
+---
+
+## Usage
+
+### Launch Desktop Overlay
+
+```bash
+losa
+```
+
+### Launch TUI Controller & Scratchpad
+
+```bash
+losa tui
+```
+
+### CLI Remote Commands (great for KDE Global Shortcuts)
+
+```bash
+losa toggle   # Toggle between Draw and Click-Through (Passthrough) mode
+losa undo     # Undo last stroke
+losa redo     # Redo last undone stroke
+losa clear    # Clear canvas
+losa status   # Show current overlay state
+losa quit     # Close running overlay
+```
+
+### Custom Accent Color Override
+
+Losa automatically reads `AccentColor` from `~/.config/kdeglobals`. To override it manually:
+
+```bash
+LOSA_ACCENT="#E9643A" losa
+```
+
+---
+
+## Keyboard Shortcuts
+
+### Desktop Overlay
+
+| Key | Action |
+| --- | --- |
+| `Tab` / `Esc` | Toggle Draw / Passthrough mode |
+| `1` – `7` | Select tool (Pen, Highlight, Arrow, Line, Rect, Circle, Eraser) |
+| `[` / `]` or Scroll | Decrease / Increase stroke width |
+| `Ctrl+Z` / `u` / Right-Click | Undo |
+| `Ctrl+Y` / `r` | Redo |
+| `c` / `Delete` | Clear canvas |
+| `q` | Quit overlay |
+
+### TUI (`losa tui`)
+
+| Key | Action |
+| --- | --- |
+| `Space` | Toggle Draw / Passthrough mode |
+| `Tab` | Switch between Desktop Overlay & TUI Scratchpad |
+| `1` – `7` | Select tool |
+| `F1` – `F8` | Select palette color |
+| `[` / `]` | Decrease / Increase stroke width |
+| `u` / `r` / `c` | Undo / Redo / Clear |
+| `s` / `x` | Start / Stop desktop overlay |
+| `q` | Quit TUI |
+
+---
+
+## License
+
+MIT

@@ -1,0 +1,415 @@
+use serde::{Deserialize, Serialize};
+use tiny_skia::{
+    BlendMode, Color, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapMut, Stroke as SkiaStroke,
+    Transform,
+};
+
+use crate::theme::Rgba;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Tool {
+    Pen,
+    Highlighter,
+    Arrow,
+    Line,
+    Rect,
+    Circle,
+    Eraser,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 7] = [
+        Tool::Pen,
+        Tool::Highlighter,
+        Tool::Arrow,
+        Tool::Line,
+        Tool::Rect,
+        Tool::Circle,
+        Tool::Eraser,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tool::Pen => "Pen",
+            Tool::Highlighter => "Highlight",
+            Tool::Arrow => "Arrow",
+            Tool::Line => "Line",
+            Tool::Rect => "Rect",
+            Tool::Circle => "Circle",
+            Tool::Eraser => "Eraser",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Tool::Pen => "PEN",
+            Tool::Highlighter => "HI",
+            Tool::Arrow => "ARR",
+            Tool::Line => "LIN",
+            Tool::Rect => "BOX",
+            Tool::Circle => "CIR",
+            Tool::Eraser => "ERA",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Annotation {
+    pub tool: Tool,
+    pub color: Rgba,
+    pub width: f32,
+    pub points: Vec<Point>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CanvasState {
+    pub strokes: Vec<Annotation>,
+    pub redo_stack: Vec<Annotation>,
+    pub active: Option<Annotation>,
+    pub tool: Tool,
+    pub color: Rgba,
+    pub width: f32,
+}
+
+impl CanvasState {
+    pub fn new(default_color: Rgba) -> Self {
+        Self {
+            strokes: Vec::new(),
+            redo_stack: Vec::new(),
+            active: None,
+            tool: Tool::Pen,
+            color: default_color,
+            width: 4.0,
+        }
+    }
+
+    pub fn begin_stroke(&mut self, x: f32, y: f32) {
+        self.active = Some(Annotation {
+            tool: self.tool,
+            color: self.color,
+            width: self.width,
+            points: vec![Point { x, y }],
+        });
+    }
+
+    pub fn extend_stroke(&mut self, x: f32, y: f32) {
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        match active.tool {
+            Tool::Pen | Tool::Highlighter | Tool::Eraser => {
+                if let Some(last) = active.points.last() {
+                    let dx = x - last.x;
+                    let dy = y - last.y;
+                    if dx * dx + dy * dy < 2.25 {
+                        return;
+                    }
+                }
+                active.points.push(Point { x, y });
+            }
+            Tool::Arrow | Tool::Line | Tool::Rect | Tool::Circle => {
+                if active.points.len() == 1 {
+                    active.points.push(Point { x, y });
+                } else if let Some(last) = active.points.last_mut() {
+                    *last = Point { x, y };
+                }
+            }
+        }
+    }
+
+    pub fn end_stroke(&mut self) -> bool {
+        if let Some(mut active) = self.active.take() {
+            if active.points.len() == 1 {
+                // Single click creates a dot
+                let p = active.points[0];
+                active.points.push(Point {
+                    x: p.x + 0.1,
+                    y: p.y + 0.1,
+                });
+            }
+            self.strokes.push(active);
+            self.redo_stack.clear();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn undo(&mut self) -> bool {
+        if let Some(s) = self.strokes.pop() {
+            self.redo_stack.push(s);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn redo(&mut self) -> bool {
+        if let Some(s) = self.redo_stack.pop() {
+            self.strokes.push(s);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn clear(&mut self) -> bool {
+        if self.strokes.is_empty() && self.active.is_none() {
+            return false;
+        }
+        self.strokes.clear();
+        self.redo_stack.clear();
+        self.active = None;
+        true
+    }
+
+    /// Render all committed strokes plus the active in-progress stroke into `pixmap`.
+    pub fn render(&self, pixmap: &mut PixmapMut<'_>) {
+        for s in &self.strokes {
+            draw_annotation(pixmap, s);
+        }
+        if let Some(active) = &self.active {
+            draw_annotation(pixmap, active);
+        }
+    }
+}
+
+fn to_skia_color(rgba: Rgba, alpha_scale: f32) -> Color {
+    let a = ((rgba[3] as f32 / 255.0) * alpha_scale).clamp(0.0, 1.0);
+    Color::from_rgba(
+        rgba[0] as f32 / 255.0,
+        rgba[1] as f32 / 255.0,
+        rgba[2] as f32 / 255.0,
+        a,
+    )
+    .unwrap_or(Color::WHITE)
+}
+
+fn draw_annotation(pixmap: &mut PixmapMut<'_>, ann: &Annotation) {
+    if ann.points.is_empty() {
+        return;
+    }
+
+    let mut paint = Paint::default();
+    paint.anti_alias = true;
+
+    let mut stroke_width = ann.width.max(1.0);
+    match ann.tool {
+        Tool::Highlighter => {
+            paint.set_color(to_skia_color(ann.color, 0.35));
+            stroke_width = (ann.width * 3.2).max(12.0);
+        }
+        Tool::Eraser => {
+            paint.set_color(Color::from_rgba8(0, 0, 0, 255));
+            paint.blend_mode = BlendMode::DestinationOut;
+            stroke_width = (ann.width * 3.0).max(14.0);
+        }
+        _ => {
+            paint.set_color(to_skia_color(ann.color, 1.0));
+        }
+    }
+
+    let skia_stroke = SkiaStroke {
+        width: stroke_width,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..SkiaStroke::default()
+    };
+
+    match ann.tool {
+        Tool::Pen | Tool::Highlighter | Tool::Eraser => {
+            if let Some(path) = build_smooth_path(&ann.points) {
+                pixmap.stroke_path(&path, &paint, &skia_stroke, Transform::identity(), None);
+            }
+        }
+        Tool::Line => {
+            if ann.points.len() >= 2 {
+                let p0 = ann.points[0];
+                let p1 = *ann.points.last().unwrap();
+                let mut pb = PathBuilder::new();
+                pb.move_to(p0.x, p0.y);
+                pb.line_to(p1.x, p1.y);
+                if let Some(path) = pb.finish() {
+                    pixmap.stroke_path(&path, &paint, &skia_stroke, Transform::identity(), None);
+                }
+            }
+        }
+        Tool::Arrow => {
+            if ann.points.len() >= 2 {
+                let p0 = ann.points[0];
+                let p1 = *ann.points.last().unwrap();
+                let mut pb = PathBuilder::new();
+                pb.move_to(p0.x, p0.y);
+                pb.line_to(p1.x, p1.y);
+
+                let dx = p1.x - p0.x;
+                let dy = p1.y - p0.y;
+                let len = (dx * dx + dy * dy).sqrt();
+                if len > 4.0 {
+                    let angle = dy.atan2(dx);
+                    let head_len = (stroke_width * 3.8).clamp(14.0, 36.0);
+                    let spread = 0.48_f32;
+                    let left_x = p1.x - head_len * (angle - spread).cos();
+                    let left_y = p1.y - head_len * (angle - spread).sin();
+                    let right_x = p1.x - head_len * (angle + spread).cos();
+                    let right_y = p1.y - head_len * (angle + spread).sin();
+                    pb.move_to(left_x, left_y);
+                    pb.line_to(p1.x, p1.y);
+                    pb.line_to(right_x, right_y);
+                }
+
+                if let Some(path) = pb.finish() {
+                    pixmap.stroke_path(&path, &paint, &skia_stroke, Transform::identity(), None);
+                }
+            }
+        }
+        Tool::Rect => {
+            if ann.points.len() >= 2 {
+                let p0 = ann.points[0];
+                let p1 = *ann.points.last().unwrap();
+                let x = p0.x.min(p1.x);
+                let y = p0.y.min(p1.y);
+                let w = (p0.x - p1.x).abs().max(1.0);
+                let h = (p0.y - p1.y).abs().max(1.0);
+                if let Some(rect) = tiny_skia::Rect::from_xywh(x, y, w, h) {
+                    let mut pb = PathBuilder::new();
+                    pb.push_rect(rect);
+                    if let Some(path) = pb.finish() {
+                        pixmap.stroke_path(&path, &paint, &skia_stroke, Transform::identity(), None);
+                    }
+                }
+            }
+        }
+        Tool::Circle => {
+            if ann.points.len() >= 2 {
+                let p0 = ann.points[0];
+                let p1 = *ann.points.last().unwrap();
+                let x = p0.x.min(p1.x);
+                let y = p0.y.min(p1.y);
+                let w = (p0.x - p1.x).abs().max(1.0);
+                let h = (p0.y - p1.y).abs().max(1.0);
+                if let Some(rect) = tiny_skia::Rect::from_xywh(x, y, w, h) {
+                    let mut pb = PathBuilder::new();
+                    pb.push_oval(rect);
+                    if let Some(path) = pb.finish() {
+                        pixmap.stroke_path(&path, &paint, &skia_stroke, Transform::identity(), None);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn build_smooth_path(points: &[Point]) -> Option<tiny_skia::Path> {
+    if points.is_empty() {
+        return None;
+    }
+    let mut pb = PathBuilder::new();
+    pb.move_to(points[0].x, points[0].y);
+    if points.len() == 1 {
+        pb.line_to(points[0].x + 0.1, points[0].y + 0.1);
+        return pb.finish();
+    }
+    if points.len() == 2 {
+        pb.line_to(points[1].x, points[1].y);
+        return pb.finish();
+    }
+
+    for i in 1..points.len() - 1 {
+        let mid_x = (points[i].x + points[i + 1].x) * 0.5;
+        let mid_y = (points[i].y + points[i + 1].y) * 0.5;
+        pb.quad_to(points[i].x, points[i].y, mid_x, mid_y);
+    }
+    let last = points.last().unwrap();
+    pb.line_to(last.x, last.y);
+    pb.finish()
+}
+
+/// Render a macOS-style draw pointer dot (centered in a square Pixmap) for the cursor surface.
+/// Returns a premultiplied ARGB8888-ready `Pixmap` of size `size x size`.
+pub fn render_dot_cursor(size: u32, color: Rgba, brush_width: f32, tool: Tool) -> Pixmap {
+    let mut pixmap = Pixmap::new(size, size).expect("cursor pixmap");
+    let center = size as f32 / 2.0;
+
+    // Radius reflects brush size, clamped so it's always crisp and visible
+    let base_r = match tool {
+        Tool::Highlighter => (brush_width * 1.1).clamp(6.0, (size as f32 / 2.0) - 4.0),
+        Tool::Eraser => (brush_width * 1.2).clamp(7.0, (size as f32 / 2.0) - 4.0),
+        _ => (brush_width * 0.75).clamp(4.0, (size as f32 / 2.0) - 4.0),
+    };
+
+    // Subtle dark outer halo for contrast on bright backgrounds
+    let mut halo_paint = Paint::default();
+    halo_paint.anti_alias = true;
+    halo_paint.set_color(Color::from_rgba8(0, 0, 0, 140));
+    if let Some(circle) = PathBuilder::from_circle(center, center, base_r + 2.0) {
+        pixmap.fill_path(
+            &circle,
+            &halo_paint,
+            tiny_skia::FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+
+    // Crisp white ring
+    let mut ring_paint = Paint::default();
+    ring_paint.anti_alias = true;
+    ring_paint.set_color(Color::from_rgba8(255, 255, 255, 235));
+    if let Some(circle) = PathBuilder::from_circle(center, center, base_r + 1.0) {
+        pixmap.fill_path(
+            &circle,
+            &ring_paint,
+            tiny_skia::FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+
+    // Inner colored dot (or hollow ring for eraser)
+    let mut dot_paint = Paint::default();
+    dot_paint.anti_alias = true;
+    if tool == Tool::Eraser {
+        dot_paint.set_color(Color::from_rgba8(30, 30, 34, 220));
+    } else {
+        dot_paint.set_color(to_skia_color(color, 0.95));
+    }
+    if let Some(circle) = PathBuilder::from_circle(center, center, (base_r - 1.0).max(2.5)) {
+        pixmap.fill_path(
+            &circle,
+            &dot_paint,
+            tiny_skia::FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+
+    // Tiny center pinpoint dot for surgical precision
+    let mut pin_paint = Paint::default();
+    pin_paint.anti_alias = true;
+    pin_paint.set_color(Color::from_rgba8(255, 255, 255, 230));
+    if let Some(pin) = PathBuilder::from_circle(center, center, 1.3) {
+        pixmap.fill_path(
+            &pin,
+            &pin_paint,
+            tiny_skia::FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+
+    pixmap
+}
+
+/// Convert tiny-skia's premultiplied RGBA8888 bytes into Wayland `wl_shm` premultiplied ARGB8888 (little-endian BGRA).
+pub fn rgba_to_bgra_inplace(pixels: &mut [u8]) {
+    for px in pixels.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+}

@@ -1,0 +1,27 @@
+# Losa — Liduma On Screen Annotator (`AGENTS.md`)
+
+## Project Overview
+
+**Losa** (**L**iduma **O**n **S**creen **A**nnotator) is a fast, Linux-first on-screen annotator written in Rust.
+It provides:
+1. A native Wayland `zwlr_layer_shell_v1` transparent overlay (`src/overlay.rs`) with anti-aliased `tiny-skia` drawing (`src/canvas.rs`), a **macOS-style dot draw pointer** (`render_dot_cursor` + `wl_pointer.set_cursor`), a clickable floating HUD pill, and Click-Through (Passthrough) mode via `wl_surface.set_input_region`.
+2. System theme integration (`src/theme.rs`) that reads KDE Plasma's `AccentColor` and `ColorScheme` from `~/.config/kdeglobals` (defaulting to orange `#E9643A`, with `LOSA_ACCENT` env override).
+3. A `ratatui` TUI (`src/tui.rs`) with two views: a live Desktop Overlay controller/preview over Unix socket IPC (`$XDG_RUNTIME_DIR/losa.sock`, `src/ipc.rs`) and an interactive TUI Scratchpad.
+4. CLI subcommands (`src/main.rs`): `losa`, `losa tui`, `losa toggle`, `losa undo`, `losa redo`, `losa clear`, `losa status`, `losa quit`.
+
+## Changelog
+
+### 2026-11-26 — Initial Implementation & Release
+- **Files created**:
+  - `Cargo.toml` — Rust package manifest (`smithay-client-toolkit`, `wayland-client`, `wayland-protocols-wlr`, `tiny-skia`, `ratatui`, `crossterm`, `clap`, `serde`, `serde_json`).
+  - `src/theme.rs` — System theme & KDE `kdeglobals` accent color / dark mode detector (`Theme::detect`).
+  - `src/canvas.rs` — Drawing data model (`Tool`, `Annotation`, `CanvasState`), smooth Bezier pen, highlighter, arrow, line, rect, circle, eraser, and macOS-style dot cursor renderer (`render_dot_cursor`).
+  - `src/ipc.rs` — Unix domain socket IPC protocol (`IpcCommand`, `OverlayState`, `IpcResponse`) at `$XDG_RUNTIME_DIR/losa.sock`.
+  - `src/overlay.rs` — Wayland `zwlr_layer_shell_v1` overlay, SHM buffer management, dot cursor surface, floating HUD pill, keyboard/mouse input, passthrough `wl_region` toggling, and non-blocking IPC polling.
+  - `src/tui.rs` — `ratatui` TUI controller + live desktop preview + standalone TUI scratchpad.
+  - `src/main.rs` — `clap` CLI entry point.
+  - `README.md` — Project documentation, features, installation, usage, and keyboard shortcuts.
+  - `.gitignore` — Excludes `/target/` and backup files.
+- **Verification**:
+  - `cargo build --release` succeeded.
+  - Verified CLI help (`./target/release/losa --help`) and Wayland overlay + IPC lifecycle.
