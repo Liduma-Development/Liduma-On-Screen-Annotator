@@ -63,6 +63,13 @@ struct X11App {
 }
 
 pub fn run_x11_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        eprintln!(
+            "losa: note — running --x11 inside a Wayland session (XWayland). \
+             XWayland cannot grab keyboard input from native Wayland windows; \
+             run 'losa' without --x11 for full exclusive keyboard capture."
+        );
+    }
     let (conn, screen_num) =
         RustConnection::connect(None).map_err(|e| format!("Failed to connect to X11: {e}"))?;
 
