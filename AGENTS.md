@@ -11,6 +11,10 @@ It provides:
 
 ## Changelog
 
+### 2026-11-26 — Single Stripped Executable & Local Install
+- Added `[profile.release]` (`strip = true`, `lto = "thin"`, `codegen-units = 1`, `panic = "abort"`) in `Cargo.toml` to produce a compact single stripped executable (`target/release/losa`).
+- Installed `losa` to `~/.local/bin/losa` for direct invocation from anywhere in `$PATH`.
+
 ### 2026-11-26 — Initial Implementation & Release
 - **Files created**:
   - `Cargo.toml` — Rust package manifest (`smithay-client-toolkit`, `wayland-client`, `wayland-protocols-wlr`, `tiny-skia`, `ratatui`, `crossterm`, `clap`, `serde`, `serde_json`).
