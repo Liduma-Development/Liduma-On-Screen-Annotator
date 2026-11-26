@@ -11,6 +11,9 @@ It provides:
 
 ## Changelog
 
+### 2026-11-27 — Updated Logo (`Modern Annotation Pen Icon.png`)
+- Replaced `assets/losa-logo.png` with `/home/nima/Downloads/Modern Annotation Pen Icon.png` (512x512 RGBA) and removed the old `assets/losa-logo.svg` so KDE/desktop menus and the system tray always display the new PNG logo.
+
 ### 2026-11-27 — Desktop Launcher (`losa.desktop`) Fix for KDE System Menu & Packages
 - Fixed `assets/losa.desktop` (`Exec=/usr/bin/losa`, `StartupNotify=false`, `Version=1.0`).
 - Updated `install.sh` to rewrite `Exec=` to the exact installed path (`$HOME/.local/bin/losa` or `/usr/local/bin/losa`) and refresh `update-desktop-database` and `kbuildsycoca6`.

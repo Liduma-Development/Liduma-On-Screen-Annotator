@@ -128,8 +128,8 @@ install_binary() {
     $SUDO install -Dm755 "$BIN_SRC" /usr/local/bin/losa
     $SUDO install -Dm644 ./assets/losa.desktop /usr/local/share/applications/losa.desktop
     $SUDO sed -i 's|^Exec=.*|Exec=/usr/local/bin/losa|' /usr/local/share/applications/losa.desktop
-    $SUDO install -Dm644 ./assets/losa-logo.svg /usr/local/share/icons/hicolor/scalable/apps/losa.svg
     $SUDO install -Dm644 ./assets/losa-logo.png /usr/local/share/icons/hicolor/512x512/apps/losa.png
+    $SUDO rm -f /usr/local/share/icons/hicolor/scalable/apps/losa.svg
     if command -v update-desktop-database >/dev/null 2>&1; then
       $SUDO update-desktop-database /usr/local/share/applications >/dev/null 2>&1 || true
     fi
@@ -139,8 +139,8 @@ install_binary() {
     install -Dm755 "$BIN_SRC" "$HOME/.local/bin/losa"
     install -Dm644 ./assets/losa.desktop "$HOME/.local/share/applications/losa.desktop"
     sed -i "s|^Exec=.*|Exec=$HOME/.local/bin/losa|" "$HOME/.local/share/applications/losa.desktop"
-    install -Dm644 ./assets/losa-logo.svg "$HOME/.local/share/icons/hicolor/scalable/apps/losa.svg"
     install -Dm644 ./assets/losa-logo.png "$HOME/.local/share/icons/hicolor/512x512/apps/losa.png"
+    rm -f "$HOME/.local/share/icons/hicolor/scalable/apps/losa.svg"
     if command -v update-desktop-database >/dev/null 2>&1; then
       update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
     fi

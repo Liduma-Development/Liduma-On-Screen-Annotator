@@ -16,17 +16,14 @@ integration, instant whole-shape eraser, system tray, and TUI.
 mkdir -p %{buildroot}%{_bindir}
 mkdir -p %{buildroot}%{_datadir}/applications
 mkdir -p %{buildroot}%{_datadir}/icons/hicolor/512x512/apps
-mkdir -p %{buildroot}%{_datadir}/icons/hicolor/scalable/apps
 install -Dm755 %{_sourcedir}/losa %{buildroot}%{_bindir}/losa
 install -Dm644 %{_sourcedir}/losa.desktop %{buildroot}%{_datadir}/applications/losa.desktop
 install -Dm644 %{_sourcedir}/losa-logo.png %{buildroot}%{_datadir}/icons/hicolor/512x512/apps/losa.png
-install -Dm644 %{_sourcedir}/losa-logo.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/losa.svg
 
 %files
 %{_bindir}/losa
 %{_datadir}/applications/losa.desktop
 %{_datadir}/icons/hicolor/512x512/apps/losa.png
-%{_datadir}/icons/hicolor/scalable/apps/losa.svg
 
 %post
 if command -v update-desktop-database >/dev/null 2>&1; then

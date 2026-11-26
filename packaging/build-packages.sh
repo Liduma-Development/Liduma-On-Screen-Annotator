@@ -21,7 +21,6 @@ mkdir -p "$TAR_STAGE"
 cp "$BIN_PATH" "$TAR_STAGE/losa"
 cp "$ROOT_DIR/assets/losa.desktop" "$TAR_STAGE/losa.desktop"
 cp "$ROOT_DIR/assets/losa-logo.png" "$TAR_STAGE/losa-logo.png"
-cp "$ROOT_DIR/assets/losa-logo.svg" "$TAR_STAGE/losa-logo.svg"
 cp "$ROOT_DIR/README.md" "$TAR_STAGE/README.md"
 cp "$ROOT_DIR/install.sh" "$TAR_STAGE/install.sh"
 tar -C "$DIST_DIR" -czf "$DIST_DIR/losa-v${VERSION}-linux-x86_64.tar.gz" "losa-v${VERSION}-linux-x86_64"
@@ -32,13 +31,11 @@ DEB_STAGE="$DIST_DIR/deb-stage"
 mkdir -p "$DEB_STAGE/DEBIAN" \
   "$DEB_STAGE/usr/bin" \
   "$DEB_STAGE/usr/share/applications" \
-  "$DEB_STAGE/usr/share/icons/hicolor/512x512/apps" \
-  "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps"
+  "$DEB_STAGE/usr/share/icons/hicolor/512x512/apps"
 
 install -Dm755 "$BIN_PATH" "$DEB_STAGE/usr/bin/losa"
 install -Dm644 "$ROOT_DIR/assets/losa.desktop" "$DEB_STAGE/usr/share/applications/losa.desktop"
 install -Dm644 "$ROOT_DIR/assets/losa-logo.png" "$DEB_STAGE/usr/share/icons/hicolor/512x512/apps/losa.png"
-install -Dm644 "$ROOT_DIR/assets/losa-logo.svg" "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps/losa.svg"
 
 cat >"$DEB_STAGE/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
@@ -82,7 +79,6 @@ if command -v rpmbuild >/dev/null 2>&1; then
   cp "$BIN_PATH" "$RPM_TOP/SOURCES/losa"
   cp "$ROOT_DIR/assets/losa.desktop" "$RPM_TOP/SOURCES/losa.desktop"
   cp "$ROOT_DIR/assets/losa-logo.png" "$RPM_TOP/SOURCES/losa-logo.png"
-  cp "$ROOT_DIR/assets/losa-logo.svg" "$RPM_TOP/SOURCES/losa-logo.svg"
   cp "$ROOT_DIR/packaging/losa.spec" "$RPM_TOP/SPECS/losa.spec"
   rpmbuild --define "_topdir $RPM_TOP" --define "_version $RPM_VERSION" -bb "$RPM_TOP/SPECS/losa.spec"
   find "$RPM_TOP/RPMS" -name "*.rpm" -exec cp {} "$DIST_DIR/losa-${VERSION}-1.x86_64.rpm" \;
