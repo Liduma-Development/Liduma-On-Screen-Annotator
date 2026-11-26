@@ -27,7 +27,7 @@ impl Tray for LosaTray {
     }
 
     fn icon_name(&self) -> String {
-        "losa".to_string()
+        String::new()
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
