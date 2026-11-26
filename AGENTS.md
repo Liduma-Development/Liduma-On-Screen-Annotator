@@ -11,6 +11,12 @@ It provides:
 
 ## Changelog
 
+### 2026-11-27 — Packaging (`.deb`, `.rpm`, `.tar.gz`), Standalone Clone `install.sh`, & GitHub Pre-release
+- Added `packaging/losa.spec` and `packaging/build-packages.sh` to build `.tar.gz`, `.deb` (via `dpkg-deb` or `ar`+`tar` fallback), and `.rpm` (via `rpmbuild`) packages.
+- Updated `install.sh` to automatically clone the GitHub repository into a temporary directory when run standalone (e.g., `curl ... | bash`), while still supporting in-repo execution.
+- Added `.github/workflows/release.yml` to build `.tar.gz`, `.deb`, and `.rpm` and publish a GitHub Pre-release on `v*-*` tags (`v0.1.0-pre.1`).
+- Added `/dist/` to `.gitignore` and documented pre-release packages and one-line install in `README.md`.
+
 ### 2026-11-27 — Exclusive Keyboard Grab, Rich Settings Panel, Customizable Colors/Shortcuts, Hide HUD, & New Logo
 - Switched Wayland `LayerSurface` keyboard interactivity to `KeyboardInteractivity::Exclusive` in Draw mode (`src/overlay.rs`) so typed keys never leak into underlying terminals/editors while Losa shortcuts remain active; `KeyboardInteractivity::None` is restored in Passthrough mode.
 - Expanded `LosaConfig` (`src/config.rs`) with `show_cursor_dot`, `hide_hud`, `custom_palette`, and `ShortcutConfig` (customizable keybindings).

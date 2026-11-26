@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Losa (Liduma On Screen Annotator) — Universal Linux Installer
-# Supports Debian/Ubuntu, Fedora/RHEL, Arch/Manjaro, openSUSE, Alpine, Void, Gentoo.
+# Losa (Liduma On Screen Annotator) — Universal Linux Clone & Install Script
+# Can be run standalone (clones the GitHub repo) or from inside the cloned repo.
 
+REPO_URL="https://github.com/Liduma-Development/Liduma-On-Screen-Annotator.git"
 SYSTEM_INSTALL=false
 SKIP_DEPS=false
 
@@ -16,6 +17,7 @@ for arg in "$@"; do
 Losa Universal Installer
 
 Usage: ./install.sh [OPTIONS]
+   or: curl -fsSL https://raw.githubusercontent.com/Liduma-Development/Liduma-On-Screen-Annotator/main/install.sh | bash
 
 Options:
   --system    Install binary to /usr/local/bin/losa (requires sudo) instead of ~/.local/bin/losa
@@ -41,48 +43,48 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 install_system_deps() {
-  echo "[1/4] Detecting package manager and installing system dependencies..."
+  echo "[1/5] Detecting package manager and installing system dependencies..."
 
   if command -v apt-get >/dev/null 2>&1; then
     $SUDO apt-get update
     $SUDO apt-get install -y --no-install-recommends \
-      build-essential pkg-config curl ca-certificates \
+      git build-essential pkg-config curl ca-certificates \
       libxkbcommon-dev libwayland-dev libx11-dev libdbus-1-dev
   elif command -v dnf >/dev/null 2>&1; then
     $SUDO dnf install -y \
-      gcc pkgconf-pkg-config curl ca-certificates \
+      git gcc pkgconf-pkg-config curl ca-certificates \
       libxkbcommon-devel wayland-devel libX11-devel dbus-devel
   elif command -v yum >/dev/null 2>&1; then
     $SUDO yum install -y \
-      gcc pkgconfig curl ca-certificates \
+      git gcc pkgconfig curl ca-certificates \
       libxkbcommon-devel wayland-devel libX11-devel dbus-devel
   elif command -v pacman >/dev/null 2>&1; then
     $SUDO pacman -Sy --needed --noconfirm \
-      base-devel pkgconf curl ca-certificates \
+      git base-devel pkgconf curl ca-certificates \
       libxkbcommon wayland libx11 dbus
   elif command -v zypper >/dev/null 2>&1; then
     $SUDO zypper --non-interactive install \
-      gcc pkg-config curl ca-certificates \
+      git gcc pkg-config curl ca-certificates \
       libxkbcommon-devel wayland-devel libX11-devel dbus-1-devel
   elif command -v apk >/dev/null 2>&1; then
     $SUDO apk add --no-cache \
-      build-base pkgconf curl ca-certificates \
+      git build-base pkgconf curl ca-certificates \
       libxkbcommon-dev wayland-dev libx11-dev dbus-dev
   elif command -v xbps-install >/dev/null 2>&1; then
     $SUDO xbps-install -Sy \
-      base-devel pkg-config curl ca-certificates \
+      git base-devel pkg-config curl ca-certificates \
       libxkbcommon-devel wayland-devel libX11-devel dbus-devel
   elif command -v emerge >/dev/null 2>&1; then
     $SUDO emerge --noreplace \
-      virtual/pkgconfig net-misc/curl x11-libs/libxkbcommon dev-libs/wayland x11-libs/libX11 sys-apps/dbus
+      dev-vcs/git virtual/pkgconfig net-misc/curl x11-libs/libxkbcommon dev-libs/wayland x11-libs/libX11 sys-apps/dbus
   else
     echo "Warning: Could not detect a supported package manager."
-    echo "Please ensure gcc, pkg-config, curl, and libxkbcommon-dev are installed."
+    echo "Please ensure git, gcc, pkg-config, curl, libxkbcommon-dev, and dbus-dev are installed."
   fi
 }
 
 ensure_rust() {
-  echo "[2/4] Checking Rust toolchain..."
+  echo "[2/5] Checking Rust toolchain..."
   if [ -f "$HOME/.cargo/env" ]; then
     # shellcheck source=/dev/null
     . "$HOME/.cargo/env"
@@ -97,15 +99,29 @@ ensure_rust() {
   echo "Using $(rustc --version)"
 }
 
+prepare_repo() {
+  echo "[3/5] Preparing repository..."
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || pwd)"
+  if [ -f "$SCRIPT_DIR/Cargo.toml" ] && grep -q 'name = "losa"' "$SCRIPT_DIR/Cargo.toml"; then
+    WORK_DIR="$SCRIPT_DIR"
+    TEMP_CLONE=""
+  else
+    TEMP_CLONE="$(mktemp -d -t losa-src-XXXXXX)"
+    trap 'rm -rf "$TEMP_CLONE"' EXIT
+    echo "Cloning $REPO_URL..."
+    git clone --depth 1 "$REPO_URL" "$TEMP_CLONE"
+    WORK_DIR="$TEMP_CLONE"
+  fi
+  cd "$WORK_DIR"
+}
+
 build_losa() {
-  echo "[3/4] Building Losa (release, single stripped binary)..."
-  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  cd "$SCRIPT_DIR"
+  echo "[4/5] Building Losa (release, single stripped binary)..."
   cargo build --release
 }
 
 install_binary() {
-  echo "[4/4] Installing losa binary..."
+  echo "[5/5] Installing losa binary, desktop entry, and icons..."
   BIN_SRC="./target/release/losa"
 
   if [ "$SYSTEM_INSTALL" = true ]; then
@@ -142,5 +158,6 @@ if [ "$SKIP_DEPS" = false ]; then
   install_system_deps
 fi
 ensure_rust
+prepare_repo
 build_losa
 install_binary

@@ -38,7 +38,21 @@
 - **Rust** toolchain (`cargo`, `rustc`)
 - A **Wayland** compositor supporting `zwlr_layer_shell_v1` (e.g., KDE Plasma Wayland, Hyprland, Sway)
 
-### Quick Install (Universal Linux Script)
+### One-Line Install (Clones & Builds Automatically)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Liduma-Development/Liduma-On-Screen-Annotator/main/install.sh | bash
+```
+
+### Pre-built Packages (`.deb`, `.rpm`, `.tar.gz`)
+
+Download the latest pre-release package from [GitHub Releases](https://github.com/Liduma-Development/Liduma-On-Screen-Annotator/releases):
+
+- **Debian / Ubuntu**: `sudo dpkg -i losa_*_amd64.deb`
+- **Fedora / RHEL / openSUSE**: `sudo rpm -i losa-*.x86_64.rpm`
+- **Generic Linux (`.tar.gz`)**: Extract and copy `losa` to `~/.local/bin/` or `/usr/local/bin/`
+
+### Quick Install from Cloned Repo
 
 `install.sh` automatically detects your distro (`apt`, `dnf`, `pacman`, `zypper`, `apk`, `xbps`, `emerge`), installs system dependencies + Rust if needed, builds the release binary, and installs `losa` to `~/.local/bin/losa`:
 

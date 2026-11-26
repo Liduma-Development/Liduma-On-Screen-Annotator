@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+VERSION="${1:-0.1.0}"
+RPM_VERSION="${VERSION//-/.}"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DIST_DIR="$ROOT_DIR/dist"
+BIN_PATH="$ROOT_DIR/target/release/losa"
+
+if [ ! -f "$BIN_PATH" ]; then
+  echo "Building release binary..."
+  (cd "$ROOT_DIR" && cargo build --release)
+fi
+
+rm -rf "$DIST_DIR"
+mkdir -p "$DIST_DIR"
+
+echo "==> Building .tar.gz..."
+TAR_STAGE="$DIST_DIR/losa-v${VERSION}-linux-x86_64"
+mkdir -p "$TAR_STAGE"
+cp "$BIN_PATH" "$TAR_STAGE/losa"
+cp "$ROOT_DIR/assets/losa.desktop" "$TAR_STAGE/losa.desktop"
+cp "$ROOT_DIR/assets/losa-logo.png" "$TAR_STAGE/losa-logo.png"
+cp "$ROOT_DIR/assets/losa-logo.svg" "$TAR_STAGE/losa-logo.svg"
+cp "$ROOT_DIR/README.md" "$TAR_STAGE/README.md"
+cp "$ROOT_DIR/install.sh" "$TAR_STAGE/install.sh"
+tar -C "$DIST_DIR" -czf "$DIST_DIR/losa-v${VERSION}-linux-x86_64.tar.gz" "losa-v${VERSION}-linux-x86_64"
+rm -rf "$TAR_STAGE"
+
+echo "==> Building .deb..."
+DEB_STAGE="$DIST_DIR/deb-stage"
+mkdir -p "$DEB_STAGE/DEBIAN" \
+  "$DEB_STAGE/usr/bin" \
+  "$DEB_STAGE/usr/share/applications" \
+  "$DEB_STAGE/usr/share/icons/hicolor/512x512/apps" \
+  "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps"
+
+install -Dm755 "$BIN_PATH" "$DEB_STAGE/usr/bin/losa"
+install -Dm644 "$ROOT_DIR/assets/losa.desktop" "$DEB_STAGE/usr/share/applications/losa.desktop"
+install -Dm644 "$ROOT_DIR/assets/losa-logo.png" "$DEB_STAGE/usr/share/icons/hicolor/512x512/apps/losa.png"
+install -Dm644 "$ROOT_DIR/assets/losa-logo.svg" "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps/losa.svg"
+
+cat >"$DEB_STAGE/DEBIAN/control" <<EOF
+Package: losa
+Version: ${VERSION}
+Section: graphics
+Priority: optional
+Architecture: amd64
+Depends: libxkbcommon0, libdbus-1-3
+Maintainer: Liduma Development <dev@liduma.org>
+Description: Losa (Liduma On Screen Annotator) — fast Linux on-screen annotator
+ Fast Wayland and X11 desktop annotator with under-cursor dot pointer,
+ system theme integration, instant whole-shape eraser, system tray, and TUI.
+EOF
+
+DEB_OUT="$DIST_DIR/losa_${VERSION}_amd64.deb"
+if command -v dpkg-deb >/dev/null 2>&1; then
+  dpkg-deb --build --root-owner-group "$DEB_STAGE" "$DEB_OUT"
+else
+  # Pure ar+tar fallback when dpkg-deb is unavailable
+  echo "2.0" > "$DIST_DIR/debian-binary"
+  tar -C "$DEB_STAGE/DEBIAN" --numeric-owner --owner=0 --group=0 -czf "$DIST_DIR/control.tar.gz" .
+  tar -C "$DEB_STAGE" --exclude=./DEBIAN --numeric-owner --owner=0 --group=0 -cJf "$DIST_DIR/data.tar.xz" .
+  ar rcs "$DEB_OUT" "$DIST_DIR/debian-binary" "$DIST_DIR/control.tar.gz" "$DIST_DIR/data.tar.xz"
+  rm -f "$DIST_DIR/debian-binary" "$DIST_DIR/control.tar.gz" "$DIST_DIR/data.tar.xz"
+fi
+rm -rf "$DEB_STAGE"
+
+if command -v rpmbuild >/dev/null 2>&1; then
+  echo "==> Building .rpm..."
+  RPM_TOP="$DIST_DIR/rpmbuild"
+  mkdir -p "$RPM_TOP"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+  cp "$BIN_PATH" "$RPM_TOP/SOURCES/losa"
+  cp "$ROOT_DIR/assets/losa.desktop" "$RPM_TOP/SOURCES/losa.desktop"
+  cp "$ROOT_DIR/assets/losa-logo.png" "$RPM_TOP/SOURCES/losa-logo.png"
+  cp "$ROOT_DIR/assets/losa-logo.svg" "$RPM_TOP/SOURCES/losa-logo.svg"
+  cp "$ROOT_DIR/packaging/losa.spec" "$RPM_TOP/SPECS/losa.spec"
+  rpmbuild --define "_topdir $RPM_TOP" --define "_version $RPM_VERSION" -bb "$RPM_TOP/SPECS/losa.spec"
+  find "$RPM_TOP/RPMS" -name "*.rpm" -exec cp {} "$DIST_DIR/losa-${VERSION}-1.x86_64.rpm" \;
+  rm -rf "$RPM_TOP"
+else
+  echo "==> Skipping .rpm (rpmbuild not installed locally; GitHub Actions builds it automatically)."
+fi
+
+ls -lh "$DIST_DIR"
