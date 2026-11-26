@@ -140,33 +140,29 @@ impl TuiApp {
                 IpcCommand::SetWidth(w) => self.local_canvas.width = w.clamp(1.0, 32.0),
                 IpcCommand::SetEraserMode(m) => {
                     self.local_canvas.eraser_mode = m;
-                    save_config(&LosaConfig {
-                        eraser_mode: m,
-                        theme_mode: self.theme.mode,
-                    });
+                    let mut cfg = load_config();
+                    cfg.eraser_mode = m;
+                    save_config(&cfg);
                 }
                 IpcCommand::ToggleEraserMode => {
                     let m = self.local_canvas.eraser_mode.toggle();
                     self.local_canvas.eraser_mode = m;
-                    save_config(&LosaConfig {
-                        eraser_mode: m,
-                        theme_mode: self.theme.mode,
-                    });
+                    let mut cfg = load_config();
+                    cfg.eraser_mode = m;
+                    save_config(&cfg);
                 }
                 IpcCommand::SetThemeMode(tm) => {
                     self.theme = Theme::detect_with_mode(tm);
-                    save_config(&LosaConfig {
-                        eraser_mode: self.local_canvas.eraser_mode,
-                        theme_mode: tm,
-                    });
+                    let mut cfg = load_config();
+                    cfg.theme_mode = tm;
+                    save_config(&cfg);
                 }
                 IpcCommand::CycleThemeMode => {
                     let tm = self.theme.mode.cycle();
                     self.theme = Theme::detect_with_mode(tm);
-                    save_config(&LosaConfig {
-                        eraser_mode: self.local_canvas.eraser_mode,
-                        theme_mode: tm,
-                    });
+                    let mut cfg = load_config();
+                    cfg.theme_mode = tm;
+                    save_config(&cfg);
                 }
                 IpcCommand::Undo => {
                     self.local_canvas.undo();

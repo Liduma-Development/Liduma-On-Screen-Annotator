@@ -136,8 +136,22 @@ impl Theme {
     }
 
     pub fn accent_hex(&self) -> String {
-        format!("#{:02X}{:02X}{:02X}", self.accent[0], self.accent[1], self.accent[2])
+        rgba_to_hex(self.accent)
     }
+
+    pub fn apply_custom_palette(&mut self, hexes: &[String]) {
+        for (i, h) in hexes.iter().enumerate() {
+            if i < self.palette.len() {
+                if let Some(rgba) = parse_hex_color(h) {
+                    self.palette[i] = rgba;
+                }
+            }
+        }
+    }
+}
+
+pub fn rgba_to_hex(rgba: Rgba) -> String {
+    format!("#{:02X}{:02X}{:02X}", rgba[0], rgba[1], rgba[2])
 }
 
 fn kdeglobals_path() -> Option<PathBuf> {

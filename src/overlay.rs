@@ -40,7 +40,7 @@ use crate::canvas::{
 };
 use crate::config::{load_config, save_config, LosaConfig};
 use crate::ipc::{bind_listener, socket_path, IpcCommand, IpcResponse, OverlayState};
-use crate::theme::{Rgba, Theme, ThemeMode};
+use crate::theme::{rgba_to_hex, Rgba, Theme, ThemeMode};
 
 
 #[derive(Debug, Clone, Copy)]
@@ -50,6 +50,18 @@ pub(crate) struct HudButton {
     pub w: f32,
     pub h: f32,
     pub action: HudAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShortcutAction {
+    TogglePassthrough,
+    ToggleCursorDot,
+    ToggleHud,
+    OpenSettings,
+    Undo,
+    Redo,
+    Clear,
+    Quit,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -62,6 +74,11 @@ pub(crate) enum HudAction {
     ToggleSettings,
     ToggleEraserMode,
     CycleThemeMode,
+    ToggleCursorDot,
+    ToggleHud,
+    SetSlotColor(Rgba),
+    ResetPalette,
+    StartRebind(ShortcutAction),
     WidthDown,
     WidthUp,
     Quit,
@@ -108,6 +125,9 @@ struct LosaApp {
     passthrough: bool,
     settings_open: bool,
     erasing_instant: bool,
+    selected_color_slot: usize,
+    rebinding: Option<ShortcutAction>,
+    config: LosaConfig,
     canvas: CanvasState,
     theme: Theme,
     hud_buttons: Vec<HudButton>,
@@ -139,7 +159,7 @@ pub fn run_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> {
     );
     layer_surface.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
     layer_surface.set_exclusive_zone(-1);
-    layer_surface.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
     layer_surface.commit();
 
     let pool = SlotPool::new(1920 * 1080 * 4 * 2, &shm)
@@ -147,8 +167,9 @@ pub fn run_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> {
 
     let cfg = load_config();
     let theme_mode = theme_override.unwrap_or(cfg.theme_mode);
-    let theme = Theme::detect_with_mode(theme_mode);
-    let mut canvas = CanvasState::new(theme.accent);
+    let mut theme = Theme::detect_with_mode(theme_mode);
+    theme.apply_custom_palette(&cfg.custom_palette);
+    let mut canvas = CanvasState::new(theme.palette[0]);
     canvas.eraser_mode = cfg.eraser_mode;
     let ipc_listener = bind_listener().ok();
     let _tray = crate::tray::spawn_tray();
@@ -183,6 +204,9 @@ pub fn run_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> {
         passthrough: false,
         settings_open: false,
         erasing_instant: false,
+        selected_color_slot: 0,
+        rebinding: None,
+        config: cfg,
         canvas,
         theme,
         hud_buttons: Vec::new(),
@@ -300,6 +324,9 @@ impl LosaApp {
             tool: self.canvas.tool,
             eraser_mode: self.canvas.eraser_mode,
             theme_mode: self.theme.mode,
+            show_cursor_dot: self.config.show_cursor_dot,
+            hide_hud: self.config.hide_hud,
+            settings_open: self.settings_open,
             color: self.canvas.color,
             width: self.canvas.width,
             stroke_count: self.canvas.strokes.len(),
@@ -369,39 +396,54 @@ impl LosaApp {
             }
             IpcCommand::SetEraserMode(m) => {
                 self.canvas.eraser_mode = m;
-                save_config(&LosaConfig {
-                    eraser_mode: m,
-                    theme_mode: self.theme.mode,
-                });
+                self.config.eraser_mode = m;
+                save_config(&self.config);
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             IpcCommand::ToggleEraserMode => {
                 let m = self.canvas.eraser_mode.toggle();
                 self.canvas.eraser_mode = m;
-                save_config(&LosaConfig {
-                    eraser_mode: m,
-                    theme_mode: self.theme.mode,
-                });
+                self.config.eraser_mode = m;
+                save_config(&self.config);
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             IpcCommand::SetThemeMode(tm) => {
                 self.theme = Theme::detect_with_mode(tm);
-                save_config(&LosaConfig {
-                    eraser_mode: self.canvas.eraser_mode,
-                    theme_mode: tm,
-                });
+                self.theme.apply_custom_palette(&self.config.custom_palette);
+                self.config.theme_mode = tm;
+                save_config(&self.config);
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             IpcCommand::CycleThemeMode => {
                 let tm = self.theme.mode.cycle();
                 self.theme = Theme::detect_with_mode(tm);
-                save_config(&LosaConfig {
-                    eraser_mode: self.canvas.eraser_mode,
-                    theme_mode: tm,
-                });
+                self.theme.apply_custom_palette(&self.config.custom_palette);
+                self.config.theme_mode = tm;
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            IpcCommand::ToggleCursorDot => {
+                self.config.show_cursor_dot = !self.config.show_cursor_dot;
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            IpcCommand::ToggleHud => {
+                self.config.hide_hud = !self.config.hide_hud;
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            IpcCommand::SetSettingsOpen(open) => {
+                self.settings_open = open;
+                self.rebinding = None;
+                if open && self.passthrough {
+                    self.set_passthrough(false, qh);
+                }
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
@@ -441,7 +483,7 @@ impl LosaApp {
                 .set_keyboard_interactivity(KeyboardInteractivity::None);
         } else {
             self.layer_surface
-                .set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+                .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         }
         self.layer_surface.commit();
         self.committed_dirty = true;
@@ -492,6 +534,11 @@ impl LosaApp {
                     width,
                     self.passthrough,
                     self.settings_open,
+                    self.config.hide_hud,
+                    self.config.show_cursor_dot,
+                    self.selected_color_slot,
+                    self.rebinding,
+                    &self.config.shortcuts,
                     self.canvas.tool,
                     self.canvas.eraser_mode,
                     self.canvas.width,
@@ -536,7 +583,10 @@ impl LosaApp {
             })
             .collect();
 
-        let pointer_opt = if !self.passthrough && self.pointer_inside {
+        let pointer_opt = if !self.passthrough
+            && self.pointer_inside
+            && (self.config.show_cursor_dot || self.canvas.tool == Tool::Eraser)
+        {
             Some(self.pointer_pos)
         } else {
             None
@@ -650,8 +700,9 @@ impl LosaApp {
             }
             HudAction::SelectColor(idx) => {
                 if let Some(&c) = self.theme.palette.get(idx) {
+                    self.selected_color_slot = idx;
                     self.canvas.color = c;
-                            self.committed_dirty = true;
+                    self.committed_dirty = true;
                     self.needs_redraw = true;
                 }
             }
@@ -669,26 +720,72 @@ impl LosaApp {
             }
             HudAction::ToggleSettings => {
                 self.settings_open = !self.settings_open;
+                self.rebinding = None;
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             HudAction::ToggleEraserMode => {
                 let m = self.canvas.eraser_mode.toggle();
                 self.canvas.eraser_mode = m;
-                save_config(&LosaConfig {
-                    eraser_mode: m,
-                    theme_mode: self.theme.mode,
-                });
+                self.config.eraser_mode = m;
+                save_config(&self.config);
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             HudAction::CycleThemeMode => {
                 let tm = self.theme.mode.cycle();
                 self.theme = Theme::detect_with_mode(tm);
-                save_config(&LosaConfig {
-                    eraser_mode: self.canvas.eraser_mode,
-                    theme_mode: tm,
-                });
+                self.theme.apply_custom_palette(&self.config.custom_palette);
+                self.config.theme_mode = tm;
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            HudAction::ToggleCursorDot => {
+                self.config.show_cursor_dot = !self.config.show_cursor_dot;
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            HudAction::ToggleHud => {
+                self.config.hide_hud = !self.config.hide_hud;
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            HudAction::SetSlotColor(rgba) => {
+                let slot = self.selected_color_slot.min(5);
+                if slot < self.theme.palette.len() {
+                    self.theme.palette[slot] = rgba;
+                    self.canvas.color = rgba;
+                    self.config.custom_palette = self
+                        .theme
+                        .palette
+                        .iter()
+                        .take(6)
+                        .map(|&c| rgba_to_hex(c))
+                        .collect();
+                    save_config(&self.config);
+                    self.committed_dirty = true;
+                    self.needs_redraw = true;
+                }
+            }
+            HudAction::ResetPalette => {
+                self.config.custom_palette.clear();
+                self.theme = Theme::detect_with_mode(self.theme.mode);
+                if let Some(&c) = self.theme.palette.get(self.selected_color_slot) {
+                    self.canvas.color = c;
+                }
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            HudAction::StartRebind(action) => {
+                self.rebinding = if self.rebinding == Some(action) {
+                    None
+                } else {
+                    Some(action)
+                };
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
@@ -731,6 +828,11 @@ pub(crate) fn draw_hud_into(
     width: u32,
     passthrough: bool,
     settings_open: bool,
+    hide_hud: bool,
+    show_cursor_dot: bool,
+    selected_color_slot: usize,
+    rebinding: Option<ShortcutAction>,
+    shortcuts: &crate::config::ShortcutConfig,
     active_tool: Tool,
     eraser_mode: EraserMode,
     brush_width: f32,
@@ -741,212 +843,368 @@ pub(crate) fn draw_hud_into(
 ) {
     hud_buttons.clear();
 
+    if hide_hud && !settings_open {
+        *hud_rect = (0, 0, 0, 0);
+        return;
+    }
+
     let pill_w = 574.0_f32;
     let pill_h = 40.0_f32;
     let pill_x = ((width as f32) - pill_w) * 0.5;
     let pill_y = 14.0_f32;
 
-    let total_h = if settings_open { pill_h + 44.0 } else { pill_h };
-    *hud_rect = (
-        pill_x as i32,
-        pill_y as i32,
-        pill_w as i32,
-        total_h as i32,
-    );
+    if !hide_hud {
+        fill_rounded_rect(pixmap, pill_x, pill_y, pill_w, pill_h, 12.0, theme.bg);
+        stroke_rounded_rect(
+            pixmap,
+            pill_x,
+            pill_y,
+            pill_w,
+            pill_h,
+            12.0,
+            1.5,
+            if passthrough { theme.border } else { theme.accent },
+        );
 
-    fill_rounded_rect(pixmap, pill_x, pill_y, pill_w, pill_h, 12.0, theme.bg);
-    stroke_rounded_rect(
-        pixmap,
-        pill_x,
-        pill_y,
-        pill_w,
-        pill_h,
-        12.0,
-        1.5,
-        if passthrough { theme.border } else { theme.accent },
-    );
+        let mut cx = pill_x + 10.0;
+        let cy = pill_y + 7.0;
+        let bh = 26.0;
 
-    let mut cx = pill_x + 10.0;
-    let cy = pill_y + 7.0;
-    let bh = 26.0;
-
-    let mode_w = 54.0;
-    let mode_bg = if passthrough { theme.surface } else { theme.accent };
-    let mode_fg = if passthrough { theme.text_muted } else { [255, 255, 255, 255] };
-    fill_rounded_rect(pixmap, cx, cy, mode_w, bh, 7.0, mode_bg);
-    draw_hud_text(
-        pixmap,
-        if passthrough { "PASS" } else { "DRAW" },
-        cx + 8.0,
-        cy + 7.0,
-        12.0,
-        mode_fg,
-    );
-    hud_buttons.push(HudButton {
-        x: cx,
-        y: cy,
-        w: mode_w,
-        h: bh,
-        action: HudAction::ToggleMode,
-    });
-    cx += mode_w + 8.0;
-
-    // 7 tool buttons with crisp vector icons
-    for tool in Tool::ALL {
-        let tw = 28.0;
-        let active = active_tool == tool;
-        let bg = if active { theme.accent_soft } else { theme.surface };
-        fill_rounded_rect(pixmap, cx, cy, tw, bh, 6.0, bg);
-        if active {
-            stroke_rounded_rect(pixmap, cx, cy, tw, bh, 6.0, 1.5, theme.accent);
-        }
-        let icon_col = if active { theme.accent } else { theme.text };
-        draw_tool_icon(pixmap, tool, cx, cy, tw, bh, icon_col);
+        let mode_w = 54.0;
+        let mode_bg = if passthrough { theme.surface } else { theme.accent };
+        let mode_fg = if passthrough { theme.text_muted } else { [255, 255, 255, 255] };
+        fill_rounded_rect(pixmap, cx, cy, mode_w, bh, 7.0, mode_bg);
+        draw_hud_text(
+            pixmap,
+            if passthrough { "PASS" } else { "DRAW" },
+            cx + 8.0,
+            cy + 7.0,
+            12.0,
+            mode_fg,
+        );
         hud_buttons.push(HudButton {
             x: cx,
             y: cy,
-            w: tw,
+            w: mode_w,
             h: bh,
-            action: HudAction::SelectTool(tool),
+            action: HudAction::ToggleMode,
         });
-        cx += tw + 4.0;
-    }
+        cx += mode_w + 8.0;
 
-    cx += 4.0;
-    for (idx, &col) in theme.palette.iter().take(6).enumerate() {
-        let sw = 18.0;
-        let sy = cy + 4.0;
-        let selected = active_color == col;
-        fill_circle(pixmap, cx + sw * 0.5, sy + sw * 0.5, sw * 0.5, col);
-        if selected {
-            stroke_circle(
-                pixmap,
-                cx + sw * 0.5,
-                sy + sw * 0.5,
-                sw * 0.5 + 2.0,
-                1.6,
-                [255, 255, 255, 240],
-            );
+        for tool in Tool::ALL {
+            let tw = 28.0;
+            let active = active_tool == tool;
+            let bg = if active { theme.accent_soft } else { theme.surface };
+            fill_rounded_rect(pixmap, cx, cy, tw, bh, 6.0, bg);
+            if active {
+                stroke_rounded_rect(pixmap, cx, cy, tw, bh, 6.0, 1.5, theme.accent);
+            }
+            let icon_col = if active { theme.accent } else { theme.text };
+            draw_tool_icon(pixmap, tool, cx, cy, tw, bh, icon_col);
+            hud_buttons.push(HudButton {
+                x: cx,
+                y: cy,
+                w: tw,
+                h: bh,
+                action: HudAction::SelectTool(tool),
+            });
+            cx += tw + 4.0;
         }
-        hud_buttons.push(HudButton {
-            x: cx - 2.0,
-            y: cy,
-            w: sw + 4.0,
-            h: bh,
-            action: HudAction::SelectColor(idx),
-        });
-        cx += sw + 5.0;
-    }
 
-    cx += 4.0;
-    // Icon action buttons: Undo, Clear, Settings, Quit
-    let icon_actions: [(HudAction, f32, Rgba, fn(&mut PixmapMut<'_>, f32, f32, f32, f32, Rgba)); 4] = [
-        (HudAction::Undo, 28.0, theme.surface, draw_undo_icon),
-        (HudAction::Clear, 28.0, theme.surface, draw_clear_icon),
-        (
-            HudAction::ToggleSettings,
-            28.0,
-            if settings_open { theme.accent_soft } else { theme.surface },
-            draw_gear_icon,
-        ),
-        (HudAction::Quit, 26.0, [120, 40, 44, 220], draw_close_icon),
-    ];
-
-    for (action, aw, bg, draw_fn) in icon_actions {
-        fill_rounded_rect(pixmap, cx, cy, aw, bh, 6.0, bg);
-        if matches!(action, HudAction::ToggleSettings) && settings_open {
-            stroke_rounded_rect(pixmap, cx, cy, aw, bh, 6.0, 1.5, theme.accent);
+        cx += 4.0;
+        for (idx, &col) in theme.palette.iter().take(6).enumerate() {
+            let sw = 18.0;
+            let sy = cy + 4.0;
+            let selected = active_color == col;
+            fill_circle(pixmap, cx + sw * 0.5, sy + sw * 0.5, sw * 0.5, col);
+            if selected {
+                stroke_circle(
+                    pixmap,
+                    cx + sw * 0.5,
+                    sy + sw * 0.5,
+                    sw * 0.5 + 2.0,
+                    1.6,
+                    [255, 255, 255, 240],
+                );
+            }
+            hud_buttons.push(HudButton {
+                x: cx - 2.0,
+                y: cy,
+                w: sw + 4.0,
+                h: bh,
+                action: HudAction::SelectColor(idx),
+            });
+            cx += sw + 5.0;
         }
-        let fg = if matches!(action, HudAction::ToggleSettings) && settings_open {
-            theme.accent
-        } else {
-            theme.text
-        };
-        draw_fn(pixmap, cx, cy, aw, bh, fg);
-        hud_buttons.push(HudButton {
-            x: cx,
-            y: cy,
-            w: aw,
-            h: bh,
-            action,
-        });
-        cx += aw + 4.0;
+
+        cx += 4.0;
+        let icon_actions: [(HudAction, f32, Rgba, fn(&mut PixmapMut<'_>, f32, f32, f32, f32, Rgba)); 4] = [
+            (HudAction::Undo, 28.0, theme.surface, draw_undo_icon),
+            (HudAction::Clear, 28.0, theme.surface, draw_clear_icon),
+            (
+                HudAction::ToggleSettings,
+                28.0,
+                if settings_open { theme.accent_soft } else { theme.surface },
+                draw_gear_icon,
+            ),
+            (HudAction::Quit, 26.0, [120, 40, 44, 220], draw_close_icon),
+        ];
+
+        for (action, aw, bg, draw_fn) in icon_actions {
+            fill_rounded_rect(pixmap, cx, cy, aw, bh, 6.0, bg);
+            if matches!(action, HudAction::ToggleSettings) && settings_open {
+                stroke_rounded_rect(pixmap, cx, cy, aw, bh, 6.0, 1.5, theme.accent);
+            }
+            let fg = if matches!(action, HudAction::ToggleSettings) && settings_open {
+                theme.accent
+            } else {
+                theme.text
+            };
+            draw_fn(pixmap, cx, cy, aw, bh, fg);
+            hud_buttons.push(HudButton {
+                x: cx,
+                y: cy,
+                w: aw,
+                h: bh,
+                action,
+            });
+            cx += aw + 4.0;
+        }
     }
 
-    // Settings popover bar below pill
+    // Rich Settings Panel
     if settings_open {
-        let sp_w = 486.0_f32;
-        let sp_h = 36.0_f32;
-        let sp_x = pill_x + (pill_w - sp_w) * 0.5;
-        let sp_y = pill_y + pill_h + 6.0;
-        fill_rounded_rect(pixmap, sp_x, sp_y, sp_w, sp_h, 10.0, theme.bg);
-        stroke_rounded_rect(pixmap, sp_x, sp_y, sp_w, sp_h, 10.0, 1.5, theme.accent);
+        let sp_w = 540.0_f32;
+        let sp_h = 228.0_f32;
+        let sp_x = ((width as f32) - sp_w) * 0.5;
+        let sp_y = if hide_hud { 24.0 } else { pill_y + pill_h + 8.0 };
 
-        let scy = sp_y + 5.0;
-        let sbh = 26.0;
-        let mut sx = sp_x + 10.0;
+        fill_rounded_rect(pixmap, sp_x, sp_y, sp_w, sp_h, 14.0, theme.bg);
+        stroke_rounded_rect(pixmap, sp_x, sp_y, sp_w, sp_h, 14.0, 1.5, theme.accent);
 
-        // Eraser mode toggle
-        let em_w = 176.0;
-        fill_rounded_rect(pixmap, sx, scy, em_w, sbh, 6.0, theme.surface);
-        stroke_rounded_rect(pixmap, sx, scy, em_w, sbh, 6.0, 1.0, theme.accent);
-        let em_label = match eraser_mode {
-            EraserMode::Instant => "ERASER: INSTANT",
-            EraserMode::Pixel => "ERASER: PIXEL",
-        };
-        draw_hud_text(pixmap, em_label, sx + 10.0, scy + 7.0, 12.0, theme.accent);
+        // Header
+        draw_hud_text(pixmap, "LOSA SETTINGS", sp_x + 14.0, sp_y + 11.0, 13.0, theme.accent);
+        let close_x = sp_x + sp_w - 34.0;
+        let close_y = sp_y + 8.0;
+        fill_rounded_rect(pixmap, close_x, close_y, 24.0, 22.0, 6.0, theme.surface);
+        draw_close_icon(pixmap, close_x, close_y, 24.0, 22.0, theme.text);
         hud_buttons.push(HudButton {
-            x: sx,
-            y: scy,
-            w: em_w,
-            h: sbh,
-            action: HudAction::ToggleEraserMode,
-        });
-        sx += em_w + 8.0;
-
-        // Theme mode toggle (AUTO / DARK / LIGHT)
-        let tm_w = 136.0;
-        fill_rounded_rect(pixmap, sx, scy, tm_w, sbh, 6.0, theme.surface);
-        stroke_rounded_rect(pixmap, sx, scy, tm_w, sbh, 6.0, 1.0, theme.border);
-        let tm_label = format!("THEME: {}", theme.mode.upper_label());
-        draw_hud_text(pixmap, &tm_label, sx + 10.0, scy + 7.0, 12.0, theme.text);
-        hud_buttons.push(HudButton {
-            x: sx,
-            y: scy,
-            w: tm_w,
-            h: sbh,
-            action: HudAction::CycleThemeMode,
-        });
-        sx += tm_w + 10.0;
-
-        // Width controls: [-] <num> [+]
-        draw_hud_text(pixmap, "PX", sx, scy + 7.5, 11.0, theme.text_muted);
-        sx += 18.0;
-
-        fill_rounded_rect(pixmap, sx, scy, 24.0, sbh, 6.0, theme.surface);
-        draw_hud_text(pixmap, "-", sx + 9.0, scy + 6.0, 14.0, theme.text);
-        hud_buttons.push(HudButton {
-            x: sx,
-            y: scy,
+            x: close_x,
+            y: close_y,
             w: 24.0,
-            h: sbh,
-            action: HudAction::WidthDown,
+            h: 22.0,
+            action: HudAction::ToggleSettings,
         });
-        sx += 28.0;
 
-        let w_str = format!("{:.0}", brush_width);
-        draw_hud_text(pixmap, &w_str, sx + 4.0, scy + 7.0, 12.0, theme.text);
-        sx += 26.0;
+        // Row 1: General Toggles (Eraser, Theme, Cursor Dot, Hide HUD, Brush Size)
+        let r1y = sp_y + 38.0;
+        let bh = 26.0;
+        let mut sx = sp_x + 14.0;
 
-        fill_rounded_rect(pixmap, sx, scy, 24.0, sbh, 6.0, theme.surface);
-        draw_hud_text(pixmap, "+", sx + 7.5, scy + 6.0, 14.0, theme.text);
+        let em_w = 132.0;
+        fill_rounded_rect(pixmap, sx, r1y, em_w, bh, 6.0, theme.surface);
+        stroke_rounded_rect(pixmap, sx, r1y, em_w, bh, 6.0, 1.0, theme.accent);
+        draw_hud_text(
+            pixmap,
+            match eraser_mode {
+                EraserMode::Instant => "ERASER: INSTANT",
+                EraserMode::Pixel => "ERASER: PIXEL",
+            },
+            sx + 8.0,
+            r1y + 7.0,
+            11.0,
+            theme.accent,
+        );
+        hud_buttons.push(HudButton { x: sx, y: r1y, w: em_w, h: bh, action: HudAction::ToggleEraserMode });
+        sx += em_w + 6.0;
+
+        let tm_w = 104.0;
+        fill_rounded_rect(pixmap, sx, r1y, tm_w, bh, 6.0, theme.surface);
+        stroke_rounded_rect(pixmap, sx, r1y, tm_w, bh, 6.0, 1.0, theme.border);
+        draw_hud_text(
+            pixmap,
+            &format!("THEME: {}", theme.mode.upper_label()),
+            sx + 8.0,
+            r1y + 7.0,
+            11.0,
+            theme.text,
+        );
+        hud_buttons.push(HudButton { x: sx, y: r1y, w: tm_w, h: bh, action: HudAction::CycleThemeMode });
+        sx += tm_w + 6.0;
+
+        let dot_w = 88.0;
+        fill_rounded_rect(pixmap, sx, r1y, dot_w, bh, 6.0, theme.surface);
+        stroke_rounded_rect(
+            pixmap,
+            sx,
+            r1y,
+            dot_w,
+            bh,
+            6.0,
+            1.0,
+            if show_cursor_dot { theme.accent } else { theme.border },
+        );
+        draw_hud_text(
+            pixmap,
+            if show_cursor_dot { "DOT: ON" } else { "DOT: OFF" },
+            sx + 8.0,
+            r1y + 7.0,
+            11.0,
+            if show_cursor_dot { theme.accent } else { theme.text_muted },
+        );
+        hud_buttons.push(HudButton { x: sx, y: r1y, w: dot_w, h: bh, action: HudAction::ToggleCursorDot });
+        sx += dot_w + 6.0;
+
+        let hud_w = 90.0;
+        fill_rounded_rect(pixmap, sx, r1y, hud_w, bh, 6.0, theme.surface);
+        stroke_rounded_rect(pixmap, sx, r1y, hud_w, bh, 6.0, 1.0, theme.border);
+        draw_hud_text(
+            pixmap,
+            if hide_hud { "HUD: HIDE" } else { "HUD: SHOW" },
+            sx + 8.0,
+            r1y + 7.0,
+            11.0,
+            theme.text,
+        );
+        hud_buttons.push(HudButton { x: sx, y: r1y, w: hud_w, h: bh, action: HudAction::ToggleHud });
+        sx += hud_w + 8.0;
+
+        fill_rounded_rect(pixmap, sx, r1y, 22.0, bh, 6.0, theme.surface);
+        draw_hud_text(pixmap, "-", sx + 8.0, r1y + 6.0, 13.0, theme.text);
+        hud_buttons.push(HudButton { x: sx, y: r1y, w: 22.0, h: bh, action: HudAction::WidthDown });
+        sx += 25.0;
+        draw_hud_text(pixmap, &format!("{:.0}", brush_width), sx + 2.0, r1y + 7.0, 11.0, theme.text);
+        sx += 20.0;
+        fill_rounded_rect(pixmap, sx, r1y, 22.0, bh, 6.0, theme.surface);
+        draw_hud_text(pixmap, "+", sx + 6.5, r1y + 6.0, 13.0, theme.text);
+        hud_buttons.push(HudButton { x: sx, y: r1y, w: 22.0, h: bh, action: HudAction::WidthUp });
+
+        // Row 2: Color Customizer
+        let r2y = sp_y + 74.0;
+        draw_hud_text(
+            pixmap,
+            &format!("PALETTE SLOT {} (CLICK PRESET TO CUSTOMIZE):", selected_color_slot + 1),
+            sp_x + 14.0,
+            r2y,
+            10.5,
+            theme.text_muted,
+        );
+
+        let r2_sw_y = r2y + 18.0;
+        let presets: [Rgba; 12] = [
+            [233, 100, 58, 255],  // Orange
+            [255, 82, 82, 255],   // Coral Red
+            [239, 68, 68, 255],   // Red
+            [236, 72, 153, 255],  // Pink
+            [168, 85, 247, 255],  // Purple
+            [99, 102, 241, 255],  // Indigo
+            [59, 130, 246, 255],  // Blue
+            [6, 182, 212, 255],   // Cyan
+            [20, 184, 166, 255],  // Teal
+            [34, 197, 94, 255],   // Green
+            [250, 204, 21, 255],  // Yellow
+            [255, 255, 255, 255], // White
+        ];
+        let mut px = sp_x + 14.0;
+        for &pcol in &presets {
+            fill_circle(pixmap, px + 10.0, r2_sw_y + 10.0, 10.0, pcol);
+            if pcol == active_color {
+                stroke_circle(pixmap, px + 10.0, r2_sw_y + 10.0, 11.5, 1.5, [255, 255, 255, 230]);
+            }
+            hud_buttons.push(HudButton {
+                x: px - 1.0,
+                y: r2_sw_y - 1.0,
+                w: 22.0,
+                h: 22.0,
+                action: HudAction::SetSlotColor(pcol),
+            });
+            px += 26.0;
+        }
+        let rst_x = sp_x + sp_w - 72.0;
+        fill_rounded_rect(pixmap, rst_x, r2_sw_y - 2.0, 58.0, 24.0, 6.0, theme.surface);
+        draw_hud_text(pixmap, "RESET", rst_x + 10.0, r2_sw_y + 4.0, 11.0, theme.text);
         hud_buttons.push(HudButton {
-            x: sx,
-            y: scy,
-            w: 24.0,
-            h: sbh,
-            action: HudAction::WidthUp,
+            x: rst_x,
+            y: r2_sw_y - 2.0,
+            w: 58.0,
+            h: 24.0,
+            action: HudAction::ResetPalette,
         });
+
+        // Row 3: Customizable Shortcuts (click to rebind)
+        let r3y = sp_y + 124.0;
+        draw_hud_text(
+            pixmap,
+            "SHORTCUTS (CLICK TO REBIND):",
+            sp_x + 14.0,
+            r3y,
+            10.5,
+            theme.text_muted,
+        );
+
+        let binds: [(&str, &str, ShortcutAction); 6] = [
+            ("DRAW/PASS", &shortcuts.toggle_passthrough, ShortcutAction::TogglePassthrough),
+            ("CURSOR DOT", &shortcuts.toggle_cursor_dot, ShortcutAction::ToggleCursorDot),
+            ("HIDE HUD", &shortcuts.toggle_hud, ShortcutAction::ToggleHud),
+            ("SETTINGS", &shortcuts.open_settings, ShortcutAction::OpenSettings),
+            ("UNDO", &shortcuts.undo, ShortcutAction::Undo),
+            ("CLEAR", &shortcuts.clear, ShortcutAction::Clear),
+        ];
+
+        for (idx, (label, key_str, act)) in binds.iter().enumerate() {
+            let col = idx % 3;
+            let row = idx / 3;
+            let bx = sp_x + 14.0 + (col as f32) * 173.0;
+            let by = r3y + 18.0 + (row as f32) * 32.0;
+            let bw = 165.0;
+            let bh = 26.0;
+            let is_rebinding = rebinding == Some(*act);
+
+            fill_rounded_rect(
+                pixmap,
+                bx,
+                by,
+                bw,
+                bh,
+                6.0,
+                if is_rebinding { theme.accent_soft } else { theme.surface },
+            );
+            if is_rebinding {
+                stroke_rounded_rect(pixmap, bx, by, bw, bh, 6.0, 1.3, theme.accent);
+            }
+            let text = if is_rebinding {
+                format!("{label}: ...")
+            } else {
+                format!("{label}: [{key_str}]")
+            };
+            draw_hud_text(
+                pixmap,
+                &text,
+                bx + 8.0,
+                by + 7.0,
+                10.5,
+                if is_rebinding { theme.accent } else { theme.text },
+            );
+            hud_buttons.push(HudButton {
+                x: bx,
+                y: by,
+                w: bw,
+                h: bh,
+                action: HudAction::StartRebind(*act),
+            });
+        }
+
+        if hide_hud {
+            *hud_rect = (sp_x as i32, sp_y as i32, sp_w as i32, sp_h as i32);
+        } else {
+            let x0 = (pill_x.min(sp_x)) as i32;
+            let y0 = pill_y as i32;
+            let x1 = ((pill_x + pill_w).max(sp_x + sp_w)) as i32;
+            let y1 = (sp_y + sp_h) as i32;
+            *hud_rect = (x0, y0, x1 - x0, y1 - y0);
+        }
+    } else {
+        *hud_rect = (pill_x as i32, pill_y as i32, pill_w as i32, pill_h as i32);
     }
 }
 
@@ -1622,51 +1880,131 @@ impl KeyboardHandler for LosaApp {
         _serial: u32,
         event: KeyEvent,
     ) {
+        if let Some(target_action) = self.rebinding.take() {
+            if event.keysym != Keysym::Escape {
+                if let Some(key_name) = keysym_to_name(event.keysym) {
+                    match target_action {
+                        ShortcutAction::TogglePassthrough => {
+                            self.config.shortcuts.toggle_passthrough = key_name;
+                        }
+                        ShortcutAction::ToggleCursorDot => {
+                            self.config.shortcuts.toggle_cursor_dot = key_name;
+                        }
+                        ShortcutAction::ToggleHud => {
+                            self.config.shortcuts.toggle_hud = key_name;
+                        }
+                        ShortcutAction::OpenSettings => {
+                            self.config.shortcuts.open_settings = key_name;
+                        }
+                        ShortcutAction::Undo => self.config.shortcuts.undo = key_name,
+                        ShortcutAction::Redo => self.config.shortcuts.redo = key_name,
+                        ShortcutAction::Clear => self.config.shortcuts.clear = key_name,
+                        ShortcutAction::Quit => self.config.shortcuts.quit = key_name,
+                    }
+                    save_config(&self.config);
+                }
+            }
+            self.committed_dirty = true;
+            self.needs_redraw = true;
+            return;
+        }
+
+        if let Some(name) = keysym_to_name(event.keysym) {
+            let sc = &self.config.shortcuts;
+            if name.eq_ignore_ascii_case(&sc.toggle_passthrough) || event.keysym == Keysym::Escape {
+                self.set_passthrough(!self.passthrough, qh);
+                return;
+            }
+            if name.eq_ignore_ascii_case(&sc.toggle_cursor_dot) {
+                self.config.show_cursor_dot = !self.config.show_cursor_dot;
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+                return;
+            }
+            if name.eq_ignore_ascii_case(&sc.toggle_hud) {
+                self.config.hide_hud = !self.config.hide_hud;
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+                return;
+            }
+            if name.eq_ignore_ascii_case(&sc.open_settings) {
+                self.settings_open = !self.settings_open;
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+                return;
+            }
+            if name.eq_ignore_ascii_case(&sc.quit) {
+                self.exit = true;
+                return;
+            }
+            if name.eq_ignore_ascii_case(&sc.undo) {
+                if self.canvas.undo() {
+                    self.committed_dirty = true;
+                    self.needs_redraw = true;
+                }
+                return;
+            }
+            if name.eq_ignore_ascii_case(&sc.redo) {
+                if self.canvas.redo() {
+                    self.committed_dirty = true;
+                    self.needs_redraw = true;
+                }
+                return;
+            }
+            if name.eq_ignore_ascii_case(&sc.clear) {
+                if self.canvas.clear() {
+                    self.committed_dirty = true;
+                    self.needs_redraw = true;
+                }
+                return;
+            }
+        }
+
         match event.keysym {
-            Keysym::Escape | Keysym::Tab => self.set_passthrough(!self.passthrough, qh),
-            Keysym::q => self.exit = true,
             Keysym::_1 => {
                 self.canvas.tool = Tool::Pen;
-                    self.committed_dirty = true;
+                self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::_2 => {
                 self.canvas.tool = Tool::Highlighter;
-                    self.committed_dirty = true;
+                self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::_3 => {
                 self.canvas.tool = Tool::Arrow;
-                    self.committed_dirty = true;
+                self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::_4 => {
                 self.canvas.tool = Tool::Line;
-                    self.committed_dirty = true;
+                self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::_5 => {
                 self.canvas.tool = Tool::Rect;
-                    self.committed_dirty = true;
+                self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::_6 => {
                 self.canvas.tool = Tool::Circle;
-                    self.committed_dirty = true;
+                self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::_7 => {
                 self.canvas.tool = Tool::Eraser;
-                    self.committed_dirty = true;
+                self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::bracketleft | Keysym::minus => {
                 self.canvas.width = (self.canvas.width - 1.0).clamp(1.0, 32.0);
-                    self.needs_redraw = true;
+                self.needs_redraw = true;
             }
             Keysym::bracketright | Keysym::equal | Keysym::plus => {
                 self.canvas.width = (self.canvas.width + 1.0).clamp(1.0, 32.0);
-                    self.needs_redraw = true;
+                self.needs_redraw = true;
             }
             Keysym::z if self.modifiers.ctrl => {
                 if self.canvas.undo() {
@@ -1680,19 +2018,7 @@ impl KeyboardHandler for LosaApp {
                     self.needs_redraw = true;
                 }
             }
-            Keysym::u => {
-                if self.canvas.undo() {
-                    self.committed_dirty = true;
-                    self.needs_redraw = true;
-                }
-            }
-            Keysym::r => {
-                if self.canvas.redo() {
-                    self.committed_dirty = true;
-                    self.needs_redraw = true;
-                }
-            }
-            Keysym::c | Keysym::Delete => {
+            Keysym::Delete => {
                 if self.canvas.clear() {
                     self.committed_dirty = true;
                     self.needs_redraw = true;
@@ -1729,6 +2055,36 @@ impl ShmHandler for LosaApp {
     fn shm_state(&mut self) -> &mut Shm {
         &mut self.shm
     }
+}
+
+fn keysym_to_name(sym: Keysym) -> Option<String> {
+    if sym == Keysym::Tab {
+        return Some("Tab".into());
+    }
+    if sym == Keysym::space {
+        return Some("Space".into());
+    }
+    if sym == Keysym::Return {
+        return Some("Enter".into());
+    }
+    if sym == Keysym::comma {
+        return Some(",".into());
+    }
+    if sym == Keysym::period {
+        return Some(".".into());
+    }
+    if sym == Keysym::slash {
+        return Some("/".into());
+    }
+    if sym == Keysym::grave {
+        return Some("`".into());
+    }
+    if let Some(ch) = sym.key_char() {
+        if !ch.is_control() && !ch.is_whitespace() {
+            return Some(ch.to_string());
+        }
+    }
+    None
 }
 
 impl ProvidesRegistryState for LosaApp {

@@ -11,6 +11,13 @@ It provides:
 
 ## Changelog
 
+### 2026-11-27 — Exclusive Keyboard Grab, Rich Settings Panel, Customizable Colors/Shortcuts, Hide HUD, & New Logo
+- Switched Wayland `LayerSurface` keyboard interactivity to `KeyboardInteractivity::Exclusive` in Draw mode (`src/overlay.rs`) so typed keys never leak into underlying terminals/editors while Losa shortcuts remain active; `KeyboardInteractivity::None` is restored in Passthrough mode.
+- Expanded `LosaConfig` (`src/config.rs`) with `show_cursor_dot`, `hide_hud`, `custom_palette`, and `ShortcutConfig` (customizable keybindings).
+- Upgraded the HUD Settings popover (`src/overlay.rs`) into a full Settings panel with General toggles (`ERASER: INSTANT/PIXEL`, `THEME: AUTO/DARK/LIGHT`, `DOT: ON/OFF`, `HUD: SHOW/HIDE`, `PX -/+`), a 12-preset Palette Slot Customizer + `RESET`, and an interactive Click-to-Rebind Shortcut editor.
+- Added `Show / Hide HUD`, `Toggle Cursor Dot`, and `Open Settings` to the System Tray right-click menu (`src/tray.rs`) and `ToggleCursorDot`, `ToggleHud`, `SetSettingsOpen` to IPC (`src/ipc.rs`).
+- Updated `assets/losa-logo.png` from `/home/nima/Downloads/Neon Gradient Annotation Pen Icon.png` (512x512 RGBA).
+
 ### 2026-11-27 — System Tray (StatusNotifierItem) & Desktop Entry
 - Added `src/tray.rs` using `ksni` (StatusNotifierItem D-Bus protocol) with the embedded Losa logo, left-click Draw/Passthrough toggle, and right-click context menu (Tools, Undo/Redo/Clear, Eraser Mode & Theme Mode settings, Open TUI, Quit).
 - Wired `tray::spawn_tray()` into both Wayland (`src/overlay.rs`) and X11 (`src/x11_overlay.rs`) overlays.

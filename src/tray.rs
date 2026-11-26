@@ -47,6 +47,27 @@ impl Tray for LosaTray {
                 }),
                 ..Default::default()
             }),
+            MenuItem::Standard(StandardItem {
+                label: "Show / Hide HUD".to_string(),
+                activate: Box::new(|_| {
+                    let _ = send_command(&IpcCommand::ToggleHud);
+                }),
+                ..Default::default()
+            }),
+            MenuItem::Standard(StandardItem {
+                label: "Toggle Cursor Dot".to_string(),
+                activate: Box::new(|_| {
+                    let _ = send_command(&IpcCommand::ToggleCursorDot);
+                }),
+                ..Default::default()
+            }),
+            MenuItem::Standard(StandardItem {
+                label: "Open Settings".to_string(),
+                activate: Box::new(|_| {
+                    let _ = send_command(&IpcCommand::SetSettingsOpen(true));
+                }),
+                ..Default::default()
+            }),
             MenuItem::Separator,
             MenuItem::SubMenu(SubMenu {
                 label: "Tools".to_string(),

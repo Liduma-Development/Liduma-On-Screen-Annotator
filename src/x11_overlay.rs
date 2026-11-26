@@ -20,8 +20,8 @@ use crate::canvas::{
 };
 use crate::config::{load_config, save_config, LosaConfig};
 use crate::ipc::{bind_listener, socket_path, IpcCommand, IpcResponse, OverlayState};
-use crate::overlay::{draw_hud_into, union_rect, HudAction, HudButton};
-use crate::theme::{Theme, ThemeMode};
+use crate::overlay::{draw_hud_into, union_rect, HudAction, HudButton, ShortcutAction};
+use crate::theme::{rgba_to_hex, Theme, ThemeMode};
 
 
 struct X11App {
@@ -38,6 +38,9 @@ struct X11App {
     passthrough: bool,
     settings_open: bool,
     erasing_instant: bool,
+    selected_color_slot: usize,
+    rebinding: Option<ShortcutAction>,
+    config: LosaConfig,
     exit: bool,
     needs_redraw: bool,
     committed_dirty: bool,
@@ -125,8 +128,9 @@ pub fn run_x11_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> 
 
     let cfg = load_config();
     let theme_mode = theme_override.unwrap_or(cfg.theme_mode);
-    let theme = Theme::detect_with_mode(theme_mode);
-    let mut canvas = CanvasState::new(theme.accent);
+    let mut theme = Theme::detect_with_mode(theme_mode);
+    theme.apply_custom_palette(&cfg.custom_palette);
+    let mut canvas = CanvasState::new(theme.palette[0]);
     canvas.eraser_mode = cfg.eraser_mode;
     let ipc_listener = bind_listener().ok();
     let _tray = crate::tray::spawn_tray();
@@ -143,6 +147,9 @@ pub fn run_x11_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> 
         passthrough: false,
         settings_open: false,
         erasing_instant: false,
+        selected_color_slot: 0,
+        rebinding: None,
+        config: cfg,
         exit: false,
         needs_redraw: true,
         committed_dirty: true,
@@ -258,6 +265,9 @@ impl X11App {
             tool: self.canvas.tool,
             eraser_mode: self.canvas.eraser_mode,
             theme_mode: self.theme.mode,
+            show_cursor_dot: self.config.show_cursor_dot,
+            hide_hud: self.config.hide_hud,
+            settings_open: self.settings_open,
             color: self.canvas.color,
             width: self.canvas.width,
             stroke_count: self.canvas.strokes.len(),
@@ -323,39 +333,54 @@ impl X11App {
             }
             IpcCommand::SetEraserMode(m) => {
                 self.canvas.eraser_mode = m;
-                save_config(&LosaConfig {
-                    eraser_mode: m,
-                    theme_mode: self.theme.mode,
-                });
+                self.config.eraser_mode = m;
+                save_config(&self.config);
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             IpcCommand::ToggleEraserMode => {
                 let m = self.canvas.eraser_mode.toggle();
                 self.canvas.eraser_mode = m;
-                save_config(&LosaConfig {
-                    eraser_mode: m,
-                    theme_mode: self.theme.mode,
-                });
+                self.config.eraser_mode = m;
+                save_config(&self.config);
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             IpcCommand::SetThemeMode(tm) => {
                 self.theme = Theme::detect_with_mode(tm);
-                save_config(&LosaConfig {
-                    eraser_mode: self.canvas.eraser_mode,
-                    theme_mode: tm,
-                });
+                self.theme.apply_custom_palette(&self.config.custom_palette);
+                self.config.theme_mode = tm;
+                save_config(&self.config);
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             IpcCommand::CycleThemeMode => {
                 let tm = self.theme.mode.cycle();
                 self.theme = Theme::detect_with_mode(tm);
-                save_config(&LosaConfig {
-                    eraser_mode: self.canvas.eraser_mode,
-                    theme_mode: tm,
-                });
+                self.theme.apply_custom_palette(&self.config.custom_palette);
+                self.config.theme_mode = tm;
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            IpcCommand::ToggleCursorDot => {
+                self.config.show_cursor_dot = !self.config.show_cursor_dot;
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            IpcCommand::ToggleHud => {
+                self.config.hide_hud = !self.config.hide_hud;
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            IpcCommand::SetSettingsOpen(open) => {
+                self.settings_open = open;
+                self.rebinding = None;
+                if open && self.passthrough {
+                    self.set_passthrough(false);
+                }
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
@@ -475,6 +500,11 @@ impl X11App {
                     width,
                     self.passthrough,
                     self.settings_open,
+                    self.config.hide_hud,
+                    self.config.show_cursor_dot,
+                    self.selected_color_slot,
+                    self.rebinding,
+                    &self.config.shortcuts,
                     self.canvas.tool,
                     self.canvas.eraser_mode,
                     self.canvas.width,
@@ -519,7 +549,9 @@ impl X11App {
             })
             .collect();
 
-        let pointer_opt = if !self.passthrough {
+        let pointer_opt = if !self.passthrough
+            && (self.config.show_cursor_dot || self.canvas.tool == Tool::Eraser)
+        {
             self.pointer_pos
         } else {
             None
@@ -789,8 +821,9 @@ impl X11App {
             HudAction::SelectTool(t) => self.select_tool(t),
             HudAction::SelectColor(idx) => {
                 if let Some(&c) = self.theme.palette.get(idx) {
+                    self.selected_color_slot = idx;
                     self.canvas.color = c;
-                            self.committed_dirty = true;
+                    self.committed_dirty = true;
                     self.needs_redraw = true;
                 }
             }
@@ -808,26 +841,72 @@ impl X11App {
             }
             HudAction::ToggleSettings => {
                 self.settings_open = !self.settings_open;
+                self.rebinding = None;
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             HudAction::ToggleEraserMode => {
                 let m = self.canvas.eraser_mode.toggle();
                 self.canvas.eraser_mode = m;
-                save_config(&LosaConfig {
-                    eraser_mode: m,
-                    theme_mode: self.theme.mode,
-                });
+                self.config.eraser_mode = m;
+                save_config(&self.config);
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             HudAction::CycleThemeMode => {
                 let tm = self.theme.mode.cycle();
                 self.theme = Theme::detect_with_mode(tm);
-                save_config(&LosaConfig {
-                    eraser_mode: self.canvas.eraser_mode,
-                    theme_mode: tm,
-                });
+                self.theme.apply_custom_palette(&self.config.custom_palette);
+                self.config.theme_mode = tm;
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            HudAction::ToggleCursorDot => {
+                self.config.show_cursor_dot = !self.config.show_cursor_dot;
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            HudAction::ToggleHud => {
+                self.config.hide_hud = !self.config.hide_hud;
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            HudAction::SetSlotColor(rgba) => {
+                let slot = self.selected_color_slot.min(5);
+                if slot < self.theme.palette.len() {
+                    self.theme.palette[slot] = rgba;
+                    self.canvas.color = rgba;
+                    self.config.custom_palette = self
+                        .theme
+                        .palette
+                        .iter()
+                        .take(6)
+                        .map(|&c| rgba_to_hex(c))
+                        .collect();
+                    save_config(&self.config);
+                    self.committed_dirty = true;
+                    self.needs_redraw = true;
+                }
+            }
+            HudAction::ResetPalette => {
+                self.config.custom_palette.clear();
+                self.theme = Theme::detect_with_mode(self.theme.mode);
+                if let Some(&c) = self.theme.palette.get(self.selected_color_slot) {
+                    self.canvas.color = c;
+                }
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            HudAction::StartRebind(action) => {
+                self.rebinding = if self.rebinding == Some(action) {
+                    None
+                } else {
+                    Some(action)
+                };
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
