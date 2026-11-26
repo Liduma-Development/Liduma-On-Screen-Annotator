@@ -33,18 +33,28 @@
 - **Rust** toolchain (`cargo`, `rustc`)
 - A **Wayland** compositor supporting `zwlr_layer_shell_v1` (e.g., KDE Plasma Wayland, Hyprland, Sway)
 
-### Build from source
+### Quick Install (Universal Linux Script)
+
+`install.sh` automatically detects your distro (`apt`, `dnf`, `pacman`, `zypper`, `apk`, `xbps`, `emerge`), installs system dependencies + Rust if needed, builds the release binary, and installs `losa` to `~/.local/bin/losa`:
 
 ```bash
-git clone https://github.com/<your-username>/Liduma-On-Screen-Annotator.git
+git clone https://github.com/Liduma-Development/Liduma-On-Screen-Annotator.git
 cd Liduma-On-Screen-Annotator
-cargo build --release
+chmod +x install.sh
+./install.sh
 ```
 
-Install to your PATH:
+To install system-wide into `/usr/local/bin/losa`:
 
 ```bash
-cargo install --path .
+./install.sh --system
+```
+
+### Build manually from source
+
+```bash
+cargo build --release
+install -Dm755 ./target/release/losa ~/.local/bin/losa
 ```
 
 ---

@@ -11,6 +11,10 @@ It provides:
 
 ## Changelog
 
+### 2026-11-26 — Universal Linux `install.sh`
+- Added `install.sh` supporting Debian/Ubuntu (`apt-get`), Fedora/RHEL (`dnf`/`yum`), Arch/Manjaro (`pacman`), openSUSE (`zypper`), Alpine (`apk`), Void (`xbps-install`), and Gentoo (`emerge`), installing dependencies, Rust via `rustup` if missing, building `--release`, and installing `losa` to `~/.local/bin/losa` (or `/usr/local/bin/losa` with `--system`).
+- Documented `install.sh` in `README.md`.
+
 ### 2026-11-26 — X11 Backend Option (`--x11` / `--backend x11`)
 - Added `x11rb` (`render`, `shape`, `xfixes`) in `Cargo.toml` and implemented `src/x11_overlay.rs` (`run_x11_overlay`) with 32-bit ARGB transparent overlay, `XRender` macOS-style dot cursor, `XFixes` click-through passthrough input shape, patch-based drawing, and shared HUD + Unix socket IPC.
 - Added `--backend <auto|wayland|x11>`, `--x11`, and `--wayland` CLI flags in `src/main.rs`.
