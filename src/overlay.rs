@@ -105,6 +105,7 @@ struct LosaApp {
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer_pos: (f32, f32),
     pointer_inside: bool,
+    keyboard_focused: bool,
     eraser_trail: VecDeque<(f32, f32, Instant)>,
     modifiers: Modifiers,
 
@@ -187,6 +188,7 @@ pub fn run_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> {
         keyboard: None,
         pointer_pos: (0.0, 0.0),
         pointer_inside: false,
+        keyboard_focused: false,
         eraser_trail: VecDeque::new(),
         modifiers: Modifiers::default(),
         width: 1920,
@@ -1807,6 +1809,11 @@ impl PointerHandler for LosaApp {
                 }
                 PointerEventKind::Press { button, .. } => {
                     self.pointer_inside = true;
+                    if !self.passthrough && !self.keyboard_focused {
+                        self.layer_surface
+                            .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+                        self.layer_surface.commit();
+                    }
                     if button == BTN_LEFT {
                         if self.handle_hud_click(x, y, qh) {
                             continue;
@@ -1864,6 +1871,7 @@ impl KeyboardHandler for LosaApp {
         _raw: &[u32],
         _keysyms: &[Keysym],
     ) {
+        self.keyboard_focused = true;
     }
 
     fn leave(
@@ -1874,6 +1882,7 @@ impl KeyboardHandler for LosaApp {
         _surface: &wl_surface::WlSurface,
         _serial: u32,
     ) {
+        self.keyboard_focused = false;
     }
 
     fn press_key(
@@ -1884,36 +1893,44 @@ impl KeyboardHandler for LosaApp {
         _serial: u32,
         event: KeyEvent,
     ) {
-        if let Some(target_action) = self.rebinding.take() {
-            if event.keysym != Keysym::Escape {
-                if let Some(key_name) = keysym_to_name(event.keysym) {
-                    match target_action {
-                        ShortcutAction::TogglePassthrough => {
-                            self.config.shortcuts.toggle_passthrough = key_name;
-                        }
-                        ShortcutAction::ToggleCursorDot => {
-                            self.config.shortcuts.toggle_cursor_dot = key_name;
-                        }
-                        ShortcutAction::ToggleHud => {
-                            self.config.shortcuts.toggle_hud = key_name;
-                        }
-                        ShortcutAction::OpenSettings => {
-                            self.config.shortcuts.open_settings = key_name;
-                        }
-                        ShortcutAction::Undo => self.config.shortcuts.undo = key_name,
-                        ShortcutAction::Redo => self.config.shortcuts.redo = key_name,
-                        ShortcutAction::Clear => self.config.shortcuts.clear = key_name,
-                        ShortcutAction::Quit => self.config.shortcuts.quit = key_name,
-                    }
-                    save_config(&self.config);
-                }
+        if let Some(target_action) = self.rebinding {
+            if event.keysym == Keysym::Escape {
+                self.rebinding = None;
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+                return;
             }
-            self.committed_dirty = true;
-            self.needs_redraw = true;
+            if is_modifier_keysym(event.keysym) {
+                return;
+            }
+            if let Some(key_name) = format_shortcut(event.keysym, self.modifiers) {
+                self.rebinding = None;
+                match target_action {
+                    ShortcutAction::TogglePassthrough => {
+                        self.config.shortcuts.toggle_passthrough = key_name;
+                    }
+                    ShortcutAction::ToggleCursorDot => {
+                        self.config.shortcuts.toggle_cursor_dot = key_name;
+                    }
+                    ShortcutAction::ToggleHud => {
+                        self.config.shortcuts.toggle_hud = key_name;
+                    }
+                    ShortcutAction::OpenSettings => {
+                        self.config.shortcuts.open_settings = key_name;
+                    }
+                    ShortcutAction::Undo => self.config.shortcuts.undo = key_name,
+                    ShortcutAction::Redo => self.config.shortcuts.redo = key_name,
+                    ShortcutAction::Clear => self.config.shortcuts.clear = key_name,
+                    ShortcutAction::Quit => self.config.shortcuts.quit = key_name,
+                }
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
             return;
         }
 
-        if let Some(name) = keysym_to_name(event.keysym) {
+        if let Some(name) = format_shortcut(event.keysym, self.modifiers) {
             let sc = &self.config.shortcuts;
             if name.eq_ignore_ascii_case(&sc.toggle_passthrough) || event.keysym == Keysym::Escape {
                 self.set_passthrough(!self.passthrough, qh);
@@ -2061,8 +2078,42 @@ impl ShmHandler for LosaApp {
     }
 }
 
+fn is_modifier_keysym(sym: Keysym) -> bool {
+    matches!(
+        sym,
+        Keysym::Shift_L
+            | Keysym::Shift_R
+            | Keysym::Control_L
+            | Keysym::Control_R
+            | Keysym::Alt_L
+            | Keysym::Alt_R
+            | Keysym::Meta_L
+            | Keysym::Meta_R
+            | Keysym::Super_L
+            | Keysym::Super_R
+            | Keysym::Caps_Lock
+            | Keysym::Num_Lock
+    )
+}
+
+fn format_shortcut(sym: Keysym, mods: Modifiers) -> Option<String> {
+    let base = keysym_to_name(sym)?;
+    let mut out = String::new();
+    if mods.ctrl {
+        out.push_str("Ctrl+");
+    }
+    if mods.alt {
+        out.push_str("Alt+");
+    }
+    if mods.shift && base.len() > 1 {
+        out.push_str("Shift+");
+    }
+    out.push_str(&base);
+    Some(out)
+}
+
 fn keysym_to_name(sym: Keysym) -> Option<String> {
-    if sym == Keysym::Tab {
+    if sym == Keysym::Tab || sym == Keysym::ISO_Left_Tab {
         return Some("Tab".into());
     }
     if sym == Keysym::space {
@@ -2071,17 +2122,37 @@ fn keysym_to_name(sym: Keysym) -> Option<String> {
     if sym == Keysym::Return {
         return Some("Enter".into());
     }
-    if sym == Keysym::comma {
-        return Some(",".into());
+    if sym == Keysym::BackSpace {
+        return Some("BackSpace".into());
     }
-    if sym == Keysym::period {
-        return Some(".".into());
+    if sym == Keysym::Delete {
+        return Some("Delete".into());
     }
-    if sym == Keysym::slash {
-        return Some("/".into());
+    if sym == Keysym::Left {
+        return Some("Left".into());
     }
-    if sym == Keysym::grave {
-        return Some("`".into());
+    if sym == Keysym::Right {
+        return Some("Right".into());
+    }
+    if sym == Keysym::Up {
+        return Some("Up".into());
+    }
+    if sym == Keysym::Down {
+        return Some("Down".into());
+    }
+    let raw = u32::from(sym);
+    if (0x61..=0x7a).contains(&raw) {
+        return Some((raw as u8 as char).to_string());
+    }
+    if (0x41..=0x5a).contains(&raw) {
+        return Some(((raw as u8 as char).to_ascii_lowercase()).to_string());
+    }
+    if (0x30..=0x39).contains(&raw) {
+        return Some((raw as u8 as char).to_string());
+    }
+    if (u32::from(Keysym::F1)..=u32::from(Keysym::F12)).contains(&raw) {
+        let n = raw - u32::from(Keysym::F1) + 1;
+        return Some(format!("F{n}"));
     }
     if let Some(ch) = sym.key_char() {
         if !ch.is_control() && !ch.is_whitespace() {

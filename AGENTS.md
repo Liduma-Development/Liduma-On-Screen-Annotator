@@ -11,6 +11,11 @@ It provides:
 
 ## Changelog
 
+### 2026-11-27 — `Ctrl+Key` / Modifier Shortcut Rebinding & Wayland Keyboard Focus Fix
+- Fixed `keysym_to_name` / `format_shortcut` (`src/overlay.rs`) to resolve raw XKB keysyms + `Ctrl+` / `Alt+` / `Shift+` modifiers (so `Ctrl+a`, `Ctrl+Shift+z`, `F1`–`F12`, etc. can be rebound and matched instead of being dropped as control characters).
+- Ignored standalone modifier key presses (`Shift_L/R`, `Control_L/R`, `Alt_L/R`, `Super_L/R`) during shortcut rebinding.
+- Tracked `keyboard_focused` in `KeyboardHandler::enter`/`leave` and re-asserted `KeyboardInteractivity::Exclusive` + `layer_surface.commit()` on pointer press when unfocused in Draw mode.
+
 ### 2026-11-27 — Updated Logo (`Modern Annotation Pen Icon.png`)
 - Replaced `assets/losa-logo.png` with `/home/nima/Downloads/Modern Annotation Pen Icon.png` (512x512 RGBA) and removed the old `assets/losa-logo.svg` so KDE/desktop menus and the system tray always display the new PNG logo.
 
