@@ -107,7 +107,7 @@ impl CanvasState {
                 if let Some(last) = active.points.last() {
                     let dx = x - last.x;
                     let dy = y - last.y;
-                    if dx * dx + dy * dy < 2.25 {
+                    if dx * dx + dy * dy < 4.0 {
                         return;
                     }
                 }
@@ -172,14 +172,14 @@ impl CanvasState {
     /// Render all committed strokes into `pixmap`.
     pub fn render_committed(&self, pixmap: &mut PixmapMut<'_>) {
         for s in &self.strokes {
-            draw_annotation(pixmap, s);
+            draw_annotation(pixmap, s, Transform::identity());
         }
     }
 
-    /// Render only the active in-progress stroke into `pixmap`.
-    pub fn render_active(&self, pixmap: &mut PixmapMut<'_>) {
+    /// Render only the active in-progress stroke into `pixmap` with a translation offset.
+    pub fn render_active_translated(&self, pixmap: &mut PixmapMut<'_>, dx: f32, dy: f32) {
         if let Some(active) = &self.active {
-            draw_annotation(pixmap, active);
+            draw_annotation(pixmap, active, Transform::from_translate(dx, dy));
         }
     }
 
@@ -223,7 +223,7 @@ fn to_skia_color(rgba: Rgba, alpha_scale: f32) -> Color {
     .unwrap_or(Color::WHITE)
 }
 
-fn draw_annotation(pixmap: &mut PixmapMut<'_>, ann: &Annotation) {
+fn draw_annotation(pixmap: &mut PixmapMut<'_>, ann: &Annotation, transform: Transform) {
     if ann.points.is_empty() {
         return;
     }
@@ -257,7 +257,7 @@ fn draw_annotation(pixmap: &mut PixmapMut<'_>, ann: &Annotation) {
     match ann.tool {
         Tool::Pen | Tool::Highlighter | Tool::Eraser => {
             if let Some(path) = build_smooth_path(&ann.points) {
-                pixmap.stroke_path(&path, &paint, &skia_stroke, Transform::identity(), None);
+                pixmap.stroke_path(&path, &paint, &skia_stroke, transform, None);
             }
         }
         Tool::Line => {
@@ -268,7 +268,7 @@ fn draw_annotation(pixmap: &mut PixmapMut<'_>, ann: &Annotation) {
                 pb.move_to(p0.x, p0.y);
                 pb.line_to(p1.x, p1.y);
                 if let Some(path) = pb.finish() {
-                    pixmap.stroke_path(&path, &paint, &skia_stroke, Transform::identity(), None);
+                    pixmap.stroke_path(&path, &paint, &skia_stroke, transform, None);
                 }
             }
         }
@@ -297,7 +297,7 @@ fn draw_annotation(pixmap: &mut PixmapMut<'_>, ann: &Annotation) {
                 }
 
                 if let Some(path) = pb.finish() {
-                    pixmap.stroke_path(&path, &paint, &skia_stroke, Transform::identity(), None);
+                    pixmap.stroke_path(&path, &paint, &skia_stroke, transform, None);
                 }
             }
         }
@@ -313,7 +313,7 @@ fn draw_annotation(pixmap: &mut PixmapMut<'_>, ann: &Annotation) {
                     let mut pb = PathBuilder::new();
                     pb.push_rect(rect);
                     if let Some(path) = pb.finish() {
-                        pixmap.stroke_path(&path, &paint, &skia_stroke, Transform::identity(), None);
+                        pixmap.stroke_path(&path, &paint, &skia_stroke, transform, None);
                     }
                 }
             }
@@ -330,7 +330,7 @@ fn draw_annotation(pixmap: &mut PixmapMut<'_>, ann: &Annotation) {
                     let mut pb = PathBuilder::new();
                     pb.push_oval(rect);
                     if let Some(path) = pb.finish() {
-                        pixmap.stroke_path(&path, &paint, &skia_stroke, Transform::identity(), None);
+                        pixmap.stroke_path(&path, &paint, &skia_stroke, transform, None);
                     }
                 }
             }

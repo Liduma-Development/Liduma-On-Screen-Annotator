@@ -92,7 +92,8 @@ struct LosaApp {
     exit: bool,
 
     committed_rgba: Vec<u8>,
-    frame_rgba: Vec<u8>,
+    committed_bgra: Vec<u8>,
+    patch_rgba: Vec<u8>,
     prev_active_rect: Option<(i32, i32, i32, i32)>,
 
     passthrough: bool,
@@ -166,7 +167,8 @@ pub fn run_overlay() -> Result<(), String> {
         cursor_dirty: true,
         exit: false,
         committed_rgba: Vec::new(),
-        frame_rgba: Vec::new(),
+        committed_bgra: Vec::new(),
+        patch_rgba: Vec::new(),
         prev_active_rect: None,
         passthrough: false,
         canvas,
@@ -452,7 +454,6 @@ impl LosaApp {
             self.committed_rgba.fill(0);
             if let Some(mut pixmap) = PixmapMut::from_bytes(&mut self.committed_rgba, width, height) {
                 self.canvas.render_committed(&mut pixmap);
-                // Temporarily take hud_buttons out or compute inline — draw_hud only mutates hud_buttons & hud_rect
                 let mut buttons = std::mem::take(&mut self.hud_buttons);
                 let mut hud_rect = self.hud_rect;
                 draw_hud_into(
@@ -468,23 +469,22 @@ impl LosaApp {
                 self.hud_buttons = buttons;
                 self.hud_rect = hud_rect;
             }
+            self.committed_bgra.resize(needed, 0);
+            for (src, dst) in self
+                .committed_rgba
+                .chunks_exact(4)
+                .zip(self.committed_bgra.chunks_exact_mut(4))
+            {
+                dst[0] = src[2];
+                dst[1] = src[1];
+                dst[2] = src[0];
+                dst[3] = src[3];
+            }
             self.committed_dirty = false;
             full_damage = true;
         }
 
         let curr_active_rect = self.canvas.active_bounds(width, height);
-        let has_active = curr_active_rect.is_some();
-
-        let src_bytes: &[u8] = if has_active {
-            self.frame_rgba.resize(needed, 0);
-            self.frame_rgba.copy_from_slice(&self.committed_rgba);
-            if let Some(mut pixmap) = PixmapMut::from_bytes(&mut self.frame_rgba, width, height) {
-                self.canvas.render_active(&mut pixmap);
-            }
-            &self.frame_rgba
-        } else {
-            &self.committed_rgba
-        };
 
         let Ok((buffer, buf_slice)) = self.pool.create_buffer(
             width as i32,
@@ -495,12 +495,44 @@ impl LosaApp {
             return;
         };
 
-        // Single-pass RGBA -> BGRA copy into SHM buffer
-        for (src, dst) in src_bytes.chunks_exact(4).zip(buf_slice[..needed].chunks_exact_mut(4)) {
-            dst[0] = src[2];
-            dst[1] = src[1];
-            dst[2] = src[0];
-            dst[3] = src[3];
+        // Fast SIMD memcpy of pre-swizzled committed layer
+        buf_slice[..needed].copy_from_slice(&self.committed_bgra);
+
+        // If an active stroke is in progress, rasterize & swizzle ONLY its bounding patch
+        if let Some((px, py, pw, ph)) = curr_active_rect {
+            let pw_u = pw as u32;
+            let ph_u = ph as u32;
+            let patch_bytes = (pw_u * ph_u * 4) as usize;
+            self.patch_rgba.resize(patch_bytes, 0);
+
+            let row_bytes = (pw_u * 4) as usize;
+            let full_stride = (width * 4) as usize;
+            let x_off = (px as usize) * 4;
+            for row in 0..ph as usize {
+                let src_start = (py as usize + row) * full_stride + x_off;
+                let dst_start = row * row_bytes;
+                self.patch_rgba[dst_start..dst_start + row_bytes]
+                    .copy_from_slice(&self.committed_rgba[src_start..src_start + row_bytes]);
+            }
+
+            if let Some(mut patch_pixmap) = PixmapMut::from_bytes(&mut self.patch_rgba, pw_u, ph_u) {
+                self.canvas
+                    .render_active_translated(&mut patch_pixmap, -(px as f32), -(py as f32));
+            }
+
+            for row in 0..ph as usize {
+                let src_start = row * row_bytes;
+                let dst_start = (py as usize + row) * full_stride + x_off;
+                for (src, dst) in self.patch_rgba[src_start..src_start + row_bytes]
+                    .chunks_exact(4)
+                    .zip(buf_slice[dst_start..dst_start + row_bytes].chunks_exact_mut(4))
+                {
+                    dst[0] = src[2];
+                    dst[1] = src[1];
+                    dst[2] = src[0];
+                    dst[3] = src[3];
+                }
+            }
         }
 
         let (dmg_x, dmg_y, dmg_w, dmg_h) = if full_damage {

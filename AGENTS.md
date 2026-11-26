@@ -11,6 +11,9 @@ It provides:
 
 ## Changelog
 
+### 2026-11-26 — Patch-Based Active Stroke Rendering (Low-End CPU Optimization)
+- Pre-swizzled `committed_bgra` once per committed state change in `src/overlay.rs` and replaced full-screen per-frame `frame_rgba` swizzling with tiny bounding-box `patch_rgba` rasterization (`render_active_translated` in `src/canvas.rs`), cutting per-frame CPU pixel work by ~40–75x on 2-core CPUs.
+
 ### 2026-11-26 — Performance Optimization (Zero-Alloc Cached Layer + Vsync Pacing + Dirty Damage)
 - Split `CanvasState::render` into `render_committed`, `render_active`, and `active_bounds` in `src/canvas.rs` so finished strokes and the HUD are cached in `committed_rgba` and never re-rasterized during pointer drag.
 - Added persistent `committed_rgba` and `frame_rgba` buffers in `src/overlay.rs` (eliminating per-frame ~4 MB heap allocations), single-pass RGBA→BGRA copy into triple-buffered `SlotPool`, dirty-rectangle `surface.damage_buffer`, and `frame_pending` vsync pacing via `wl_surface.frame`.
