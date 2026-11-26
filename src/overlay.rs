@@ -1776,6 +1776,11 @@ impl PointerHandler for LosaApp {
                     self.pointer_inside = true;
                     self.update_system_cursor(conn);
                     if !self.passthrough {
+                        if !self.keyboard_focused {
+                            self.layer_surface
+                                .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+                            self.layer_surface.commit();
+                        }
                         self.needs_redraw = true;
                     }
                 }
