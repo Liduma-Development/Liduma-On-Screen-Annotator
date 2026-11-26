@@ -129,6 +129,7 @@ pub fn run_x11_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> 
     let mut canvas = CanvasState::new(theme.accent);
     canvas.eraser_mode = cfg.eraser_mode;
     let ipc_listener = bind_listener().ok();
+    let _tray = crate::tray::spawn_tray();
 
     let mut app = X11App {
         conn,

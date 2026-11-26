@@ -26,6 +26,7 @@
   - Connects to the running desktop overlay over a Unix socket (`$XDG_RUNTIME_DIR/losa.sock`).
   - Displays a live preview of your desktop annotations, tool/palette controls, and can launch/stop the overlay.
   - Includes a **TUI Scratchpad** tab (`Tab`) for drawing directly inside the terminal with mouse drag.
+- **System Tray Icon (`StatusNotifierItem`)** — Appears in your KDE/Linux system tray with the Losa logo; left-click toggles Draw/Passthrough, and right-click provides quick access to tools, Undo/Clear, Eraser/Theme settings, TUI, and Quit.
 - **CLI & Global Shortcut Support** — `losa toggle`, `losa undo`, `losa redo`, `losa clear`, `losa status`, `losa quit`.
 
 ---

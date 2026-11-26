@@ -3,6 +3,7 @@ mod config;
 mod ipc;
 mod overlay;
 mod theme;
+mod tray;
 mod tui;
 mod x11_overlay;
 

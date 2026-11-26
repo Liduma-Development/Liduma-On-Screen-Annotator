@@ -11,6 +11,11 @@ It provides:
 
 ## Changelog
 
+### 2026-11-27 — System Tray (StatusNotifierItem) & Desktop Entry
+- Added `src/tray.rs` using `ksni` (StatusNotifierItem D-Bus protocol) with the embedded Losa logo, left-click Draw/Passthrough toggle, and right-click context menu (Tools, Undo/Redo/Clear, Eraser Mode & Theme Mode settings, Open TUI, Quit).
+- Wired `tray::spawn_tray()` into both Wayland (`src/overlay.rs`) and X11 (`src/x11_overlay.rs`) overlays.
+- Added `assets/losa.desktop` and updated `install.sh` to install the `.desktop` entry, icons, and `dbus` dev dependencies across distros.
+
 ### 2026-11-27 — Exact-Diameter Pointer Dot, Smooth Ribbon Eraser Trail, and Ghosting Fix
 - Sized the under-cursor pointer dot (`render_pointer_indicator` in `src/canvas.rs`) to match the exact drawn line diameter (`brush_width * 0.5` radius, min `2.0px`) instead of an oversized `8.5px+` radius.
 - Replaced segmented round-cap strokes in `render_eraser_trail` (`src/canvas.rs`) with a single filled tapered polygon using `LinearGradient`, eliminating overlapping circle artifacts inside the eraser tail.

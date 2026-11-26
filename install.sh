@@ -47,34 +47,34 @@ install_system_deps() {
     $SUDO apt-get update
     $SUDO apt-get install -y --no-install-recommends \
       build-essential pkg-config curl ca-certificates \
-      libxkbcommon-dev libwayland-dev libx11-dev
+      libxkbcommon-dev libwayland-dev libx11-dev libdbus-1-dev
   elif command -v dnf >/dev/null 2>&1; then
     $SUDO dnf install -y \
       gcc pkgconf-pkg-config curl ca-certificates \
-      libxkbcommon-devel wayland-devel libX11-devel
+      libxkbcommon-devel wayland-devel libX11-devel dbus-devel
   elif command -v yum >/dev/null 2>&1; then
     $SUDO yum install -y \
       gcc pkgconfig curl ca-certificates \
-      libxkbcommon-devel wayland-devel libX11-devel
+      libxkbcommon-devel wayland-devel libX11-devel dbus-devel
   elif command -v pacman >/dev/null 2>&1; then
     $SUDO pacman -Sy --needed --noconfirm \
       base-devel pkgconf curl ca-certificates \
-      libxkbcommon wayland libx11
+      libxkbcommon wayland libx11 dbus
   elif command -v zypper >/dev/null 2>&1; then
     $SUDO zypper --non-interactive install \
       gcc pkg-config curl ca-certificates \
-      libxkbcommon-devel wayland-devel libX11-devel
+      libxkbcommon-devel wayland-devel libX11-devel dbus-1-devel
   elif command -v apk >/dev/null 2>&1; then
     $SUDO apk add --no-cache \
       build-base pkgconf curl ca-certificates \
-      libxkbcommon-dev wayland-dev libx11-dev
+      libxkbcommon-dev wayland-dev libx11-dev dbus-dev
   elif command -v xbps-install >/dev/null 2>&1; then
     $SUDO xbps-install -Sy \
       base-devel pkg-config curl ca-certificates \
-      libxkbcommon-devel wayland-devel libX11-devel
+      libxkbcommon-devel wayland-devel libX11-devel dbus-devel
   elif command -v emerge >/dev/null 2>&1; then
     $SUDO emerge --noreplace \
-      virtual/pkgconfig net-misc/curl x11-libs/libxkbcommon dev-libs/wayland x11-libs/libX11
+      virtual/pkgconfig net-misc/curl x11-libs/libxkbcommon dev-libs/wayland x11-libs/libX11 sys-apps/dbus
   else
     echo "Warning: Could not detect a supported package manager."
     echo "Please ensure gcc, pkg-config, curl, and libxkbcommon-dev are installed."
@@ -110,10 +110,16 @@ install_binary() {
 
   if [ "$SYSTEM_INSTALL" = true ]; then
     $SUDO install -Dm755 "$BIN_SRC" /usr/local/bin/losa
+    $SUDO install -Dm644 ./assets/losa.desktop /usr/local/share/applications/losa.desktop
+    $SUDO install -Dm644 ./assets/losa-logo.svg /usr/local/share/icons/hicolor/scalable/apps/losa.svg
+    $SUDO install -Dm644 ./assets/losa-logo.png /usr/local/share/icons/hicolor/512x512/apps/losa.png
     INSTALLED_PATH="/usr/local/bin/losa"
   else
     mkdir -p "$HOME/.local/bin"
     install -Dm755 "$BIN_SRC" "$HOME/.local/bin/losa"
+    install -Dm644 ./assets/losa.desktop "$HOME/.local/share/applications/losa.desktop"
+    install -Dm644 ./assets/losa-logo.svg "$HOME/.local/share/icons/hicolor/scalable/apps/losa.svg"
+    install -Dm644 ./assets/losa-logo.png "$HOME/.local/share/icons/hicolor/512x512/apps/losa.png"
     INSTALLED_PATH="$HOME/.local/bin/losa"
 
     case ":$PATH:" in
