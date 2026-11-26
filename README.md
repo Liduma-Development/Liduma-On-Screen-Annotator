@@ -54,7 +54,9 @@ cargo install --path .
 ### Launch Desktop Overlay
 
 ```bash
-losa
+losa             # Auto-detect Wayland or X11
+losa --x11       # Force X11 backend
+losa --wayland   # Force Wayland backend
 ```
 
 ### Launch TUI Controller & Scratchpad

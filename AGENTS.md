@@ -11,6 +11,10 @@ It provides:
 
 ## Changelog
 
+### 2026-11-26 — X11 Backend Option (`--x11` / `--backend x11`)
+- Added `x11rb` (`render`, `shape`, `xfixes`) in `Cargo.toml` and implemented `src/x11_overlay.rs` (`run_x11_overlay`) with 32-bit ARGB transparent overlay, `XRender` macOS-style dot cursor, `XFixes` click-through passthrough input shape, patch-based drawing, and shared HUD + Unix socket IPC.
+- Added `--backend <auto|wayland|x11>`, `--x11`, and `--wayland` CLI flags in `src/main.rs`.
+
 ### 2026-11-26 — Patch-Based Active Stroke Rendering (Low-End CPU Optimization)
 - Pre-swizzled `committed_bgra` once per committed state change in `src/overlay.rs` and replaced full-screen per-frame `frame_rgba` swizzling with tiny bounding-box `patch_rgba` rasterization (`render_active_translated` in `src/canvas.rs`), cutting per-frame CPU pixel work by ~40–75x on 2-core CPUs.
 

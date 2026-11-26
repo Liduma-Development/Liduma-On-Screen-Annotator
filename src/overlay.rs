@@ -38,16 +38,16 @@ use crate::theme::{Rgba, Theme};
 const CURSOR_SIZE: u32 = 48;
 
 #[derive(Debug, Clone, Copy)]
-struct HudButton {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    action: HudAction,
+pub(crate) struct HudButton {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub action: HudAction,
 }
 
 #[derive(Debug, Clone, Copy)]
-enum HudAction {
+pub(crate) enum HudAction {
     ToggleMode,
     SelectTool(Tool),
     SelectColor(usize),
@@ -57,7 +57,7 @@ enum HudAction {
 }
 
 impl HudButton {
-    fn contains(&self, px: f32, py: f32) -> bool {
+    pub(crate) fn contains(&self, px: f32, py: f32) -> bool {
         px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
     }
 }
@@ -613,7 +613,7 @@ impl LosaApp {
     }
 }
 
-fn union_rect(
+pub(crate) fn union_rect(
     a: Option<(i32, i32, i32, i32)>,
     b: Option<(i32, i32, i32, i32)>,
 ) -> Option<(i32, i32, i32, i32)> {
@@ -631,7 +631,7 @@ fn union_rect(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_hud_into(
+pub(crate) fn draw_hud_into(
     pixmap: &mut PixmapMut<'_>,
     width: u32,
     passthrough: bool,
