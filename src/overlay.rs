@@ -86,8 +86,14 @@ struct LosaApp {
     height: u32,
     configured: bool,
     needs_redraw: bool,
+    committed_dirty: bool,
+    frame_pending: bool,
     cursor_dirty: bool,
     exit: bool,
+
+    committed_rgba: Vec<u8>,
+    frame_rgba: Vec<u8>,
+    prev_active_rect: Option<(i32, i32, i32, i32)>,
 
     passthrough: bool,
     canvas: CanvasState,
@@ -155,8 +161,13 @@ pub fn run_overlay() -> Result<(), String> {
         height: 1080,
         configured: false,
         needs_redraw: false,
+        committed_dirty: true,
+        frame_pending: false,
         cursor_dirty: true,
         exit: false,
+        committed_rgba: Vec::new(),
+        frame_rgba: Vec::new(),
+        prev_active_rect: None,
         passthrough: false,
         canvas,
         theme,
@@ -172,7 +183,7 @@ pub fn run_overlay() -> Result<(), String> {
 
         app.poll_ipc(&qh);
 
-        if app.configured && app.needs_redraw {
+        if app.configured && app.needs_redraw && !app.frame_pending {
             app.draw(&qh);
             app.needs_redraw = false;
         }
@@ -316,11 +327,13 @@ impl LosaApp {
             IpcCommand::SetTool(t) => {
                 self.canvas.tool = t;
                 self.cursor_dirty = true;
+                self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             IpcCommand::SetColor(c) => {
                 self.canvas.color = c;
                 self.cursor_dirty = true;
+                self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             IpcCommand::SetWidth(w) => {
@@ -330,16 +343,19 @@ impl LosaApp {
             }
             IpcCommand::Undo => {
                 if self.canvas.undo() {
+                    self.committed_dirty = true;
                     self.needs_redraw = true;
                 }
             }
             IpcCommand::Redo => {
                 if self.canvas.redo() {
+                    self.committed_dirty = true;
                     self.needs_redraw = true;
                 }
             }
             IpcCommand::Clear => {
                 if self.canvas.clear() {
+                    self.committed_dirty = true;
                     self.needs_redraw = true;
                 }
             }
@@ -365,6 +381,7 @@ impl LosaApp {
             self.cursor_dirty = true;
         }
         self.layer_surface.commit();
+        self.committed_dirty = true;
         self.needs_redraw = true;
     }
 
@@ -425,16 +442,49 @@ impl LosaApp {
         let height = self.height.max(1);
         let stride = (width * 4) as i32;
         let needed = (stride * height as i32) as usize;
-        if self.pool.len() < needed * 2 {
-            let _ = self.pool.resize(needed * 2);
+        if self.pool.len() < needed * 3 {
+            let _ = self.pool.resize(needed * 3);
         }
 
-        let mut raw = vec![0u8; needed];
-        if let Some(mut pixmap) = PixmapMut::from_bytes(&mut raw, width, height) {
-            self.canvas.render(&mut pixmap);
-            self.draw_hud(&mut pixmap);
+        let mut full_damage = false;
+        if self.committed_dirty || self.committed_rgba.len() != needed {
+            self.committed_rgba.resize(needed, 0);
+            self.committed_rgba.fill(0);
+            if let Some(mut pixmap) = PixmapMut::from_bytes(&mut self.committed_rgba, width, height) {
+                self.canvas.render_committed(&mut pixmap);
+                // Temporarily take hud_buttons out or compute inline — draw_hud only mutates hud_buttons & hud_rect
+                let mut buttons = std::mem::take(&mut self.hud_buttons);
+                let mut hud_rect = self.hud_rect;
+                draw_hud_into(
+                    &mut pixmap,
+                    width,
+                    self.passthrough,
+                    self.canvas.tool,
+                    self.canvas.color,
+                    &self.theme,
+                    &mut buttons,
+                    &mut hud_rect,
+                );
+                self.hud_buttons = buttons;
+                self.hud_rect = hud_rect;
+            }
+            self.committed_dirty = false;
+            full_damage = true;
         }
-        rgba_to_bgra_inplace(&mut raw);
+
+        let curr_active_rect = self.canvas.active_bounds(width, height);
+        let has_active = curr_active_rect.is_some();
+
+        let src_bytes: &[u8] = if has_active {
+            self.frame_rgba.resize(needed, 0);
+            self.frame_rgba.copy_from_slice(&self.committed_rgba);
+            if let Some(mut pixmap) = PixmapMut::from_bytes(&mut self.frame_rgba, width, height) {
+                self.canvas.render_active(&mut pixmap);
+            }
+            &self.frame_rgba
+        } else {
+            &self.committed_rgba
+        };
 
         let Ok((buffer, buf_slice)) = self.pool.create_buffer(
             width as i32,
@@ -444,12 +494,30 @@ impl LosaApp {
         ) else {
             return;
         };
-        buf_slice[..needed].copy_from_slice(&raw);
+
+        // Single-pass RGBA -> BGRA copy into SHM buffer
+        for (src, dst) in src_bytes.chunks_exact(4).zip(buf_slice[..needed].chunks_exact_mut(4)) {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = src[3];
+        }
+
+        let (dmg_x, dmg_y, dmg_w, dmg_h) = if full_damage {
+            (0, 0, width as i32, height as i32)
+        } else {
+            match union_rect(self.prev_active_rect, curr_active_rect) {
+                Some(r) => r,
+                None => (0, 0, width as i32, height as i32),
+            }
+        };
+        self.prev_active_rect = curr_active_rect;
 
         let surface = self.layer_surface.wl_surface();
         surface.attach(Some(buffer.wl_buffer()), 0, 0);
-        surface.damage_buffer(0, 0, width as i32, height as i32);
+        surface.damage_buffer(dmg_x, dmg_y, dmg_w, dmg_h);
         surface.frame(qh, surface.clone());
+        self.frame_pending = true;
         surface.commit();
 
         if self.passthrough {
@@ -458,166 +526,16 @@ impl LosaApp {
     }
 
     fn draw_hud(&mut self, pixmap: &mut PixmapMut<'_>) {
-        self.hud_buttons.clear();
-
-        let pill_w = 576.0_f32;
-        let pill_h = 40.0_f32;
-        let pill_x = ((self.width as f32) - pill_w) * 0.5;
-        let pill_y = 14.0_f32;
-        self.hud_rect = (
-            pill_x as i32,
-            pill_y as i32,
-            pill_w as i32,
-            pill_h as i32,
-        );
-
-        // Pill background + accent border
-        fill_rounded_rect(
+        draw_hud_into(
             pixmap,
-            pill_x,
-            pill_y,
-            pill_w,
-            pill_h,
-            12.0,
-            self.theme.bg,
+            self.width,
+            self.passthrough,
+            self.canvas.tool,
+            self.canvas.color,
+            &self.theme,
+            &mut self.hud_buttons,
+            &mut self.hud_rect,
         );
-        stroke_rounded_rect(
-            pixmap,
-            pill_x,
-            pill_y,
-            pill_w,
-            pill_h,
-            12.0,
-            1.5,
-            if self.passthrough {
-                self.theme.border
-            } else {
-                self.theme.accent
-            },
-        );
-
-        let mut cx = pill_x + 10.0;
-        let cy = pill_y + 7.0;
-        let bh = 26.0;
-
-        // Mode button (DRAW / PASS)
-        let mode_w = 54.0;
-        let mode_bg = if self.passthrough {
-            self.theme.surface
-        } else {
-            self.theme.accent
-        };
-        let mode_fg = if self.passthrough {
-            self.theme.text_muted
-        } else {
-            [255, 255, 255, 255]
-        };
-        fill_rounded_rect(pixmap, cx, cy, mode_w, bh, 7.0, mode_bg);
-        draw_tiny_text(
-            pixmap,
-            if self.passthrough { "PASS" } else { "DRAW" },
-            cx + 10.0,
-            cy + 9.0,
-            1.6,
-            mode_fg,
-        );
-        self.hud_buttons.push(HudButton {
-            x: cx,
-            y: cy,
-            w: mode_w,
-            h: bh,
-            action: HudAction::ToggleMode,
-        });
-        cx += mode_w + 8.0;
-
-        // Tool buttons
-        for tool in Tool::ALL {
-            let tw = 34.0;
-            let active = self.canvas.tool == tool;
-            let bg = if active {
-                self.theme.accent_soft
-            } else {
-                self.theme.surface
-            };
-            fill_rounded_rect(pixmap, cx, cy, tw, bh, 6.0, bg);
-            if active {
-                stroke_rounded_rect(pixmap, cx, cy, tw, bh, 6.0, 1.5, self.theme.accent);
-            }
-            draw_tiny_text(
-                pixmap,
-                tool.short_label(),
-                cx + 5.0,
-                cy + 9.0,
-                1.4,
-                if active {
-                    self.theme.accent
-                } else {
-                    self.theme.text
-                },
-            );
-            self.hud_buttons.push(HudButton {
-                x: cx,
-                y: cy,
-                w: tw,
-                h: bh,
-                action: HudAction::SelectTool(tool),
-            });
-            cx += tw + 4.0;
-        }
-
-        cx += 4.0;
-        // Color swatches (first 6 palette colors)
-        for (idx, &col) in self.theme.palette.iter().take(6).enumerate() {
-            let sw = 18.0;
-            let sy = cy + 4.0;
-            let selected = self.canvas.color == col;
-            fill_circle(pixmap, cx + sw * 0.5, sy + sw * 0.5, sw * 0.5, col);
-            if selected {
-                stroke_circle(
-                    pixmap,
-                    cx + sw * 0.5,
-                    sy + sw * 0.5,
-                    sw * 0.5 + 2.0,
-                    1.6,
-                    [255, 255, 255, 240],
-                );
-            }
-            self.hud_buttons.push(HudButton {
-                x: cx - 2.0,
-                y: cy,
-                w: sw + 4.0,
-                h: bh,
-                action: HudAction::SelectColor(idx),
-            });
-            cx += sw + 5.0;
-        }
-
-        cx += 4.0;
-        // Undo, Clear, Quit
-        let actions = [
-            ("UND", 34.0, HudAction::Undo, self.theme.surface),
-            ("CLR", 34.0, HudAction::Clear, self.theme.surface),
-            ("X", 24.0, HudAction::Quit, [120, 40, 44, 220]),
-        ];
-        for (label, aw, action, bg) in actions {
-            fill_rounded_rect(pixmap, cx, cy, aw, bh, 6.0, bg);
-            draw_tiny_text(
-                pixmap,
-                label,
-                cx + if aw < 28.0 { 8.0 } else { 5.0 },
-                cy + 9.0,
-                1.4,
-                self.theme.text,
-            );
-            self.hud_buttons.push(HudButton {
-                x: cx,
-                y: cy,
-                w: aw,
-                h: bh,
-                action,
-            });
-            cx += aw + 4.0;
-        }
     }
 
     fn handle_hud_click(&mut self, x: f32, y: f32, qh: &QueueHandle<Self>) -> bool {
@@ -634,28 +552,189 @@ impl LosaApp {
             HudAction::SelectTool(t) => {
                 self.canvas.tool = t;
                 self.cursor_dirty = true;
+                self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             HudAction::SelectColor(idx) => {
                 if let Some(&c) = self.theme.palette.get(idx) {
                     self.canvas.color = c;
                     self.cursor_dirty = true;
+                    self.committed_dirty = true;
                     self.needs_redraw = true;
                 }
             }
             HudAction::Undo => {
                 if self.canvas.undo() {
+                    self.committed_dirty = true;
                     self.needs_redraw = true;
                 }
             }
             HudAction::Clear => {
                 if self.canvas.clear() {
+                    self.committed_dirty = true;
                     self.needs_redraw = true;
                 }
             }
             HudAction::Quit => self.exit = true,
         }
         true
+    }
+}
+
+fn union_rect(
+    a: Option<(i32, i32, i32, i32)>,
+    b: Option<(i32, i32, i32, i32)>,
+) -> Option<(i32, i32, i32, i32)> {
+    match (a, b) {
+        (Some((ax, ay, aw, ah)), Some((bx, by, bw, bh))) => {
+            let x0 = ax.min(bx);
+            let y0 = ay.min(by);
+            let x1 = (ax + aw).max(bx + bw);
+            let y1 = (ay + ah).max(by + bh);
+            Some((x0, y0, x1 - x0, y1 - y0))
+        }
+        (Some(r), None) | (None, Some(r)) => Some(r),
+        (None, None) => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_hud_into(
+    pixmap: &mut PixmapMut<'_>,
+    width: u32,
+    passthrough: bool,
+    active_tool: Tool,
+    active_color: Rgba,
+    theme: &Theme,
+    hud_buttons: &mut Vec<HudButton>,
+    hud_rect: &mut (i32, i32, i32, i32),
+) {
+    hud_buttons.clear();
+
+    let pill_w = 576.0_f32;
+    let pill_h = 40.0_f32;
+    let pill_x = ((width as f32) - pill_w) * 0.5;
+    let pill_y = 14.0_f32;
+    *hud_rect = (
+        pill_x as i32,
+        pill_y as i32,
+        pill_w as i32,
+        pill_h as i32,
+    );
+
+    fill_rounded_rect(pixmap, pill_x, pill_y, pill_w, pill_h, 12.0, theme.bg);
+    stroke_rounded_rect(
+        pixmap,
+        pill_x,
+        pill_y,
+        pill_w,
+        pill_h,
+        12.0,
+        1.5,
+        if passthrough { theme.border } else { theme.accent },
+    );
+
+    let mut cx = pill_x + 10.0;
+    let cy = pill_y + 7.0;
+    let bh = 26.0;
+
+    let mode_w = 54.0;
+    let mode_bg = if passthrough { theme.surface } else { theme.accent };
+    let mode_fg = if passthrough { theme.text_muted } else { [255, 255, 255, 255] };
+    fill_rounded_rect(pixmap, cx, cy, mode_w, bh, 7.0, mode_bg);
+    draw_tiny_text(
+        pixmap,
+        if passthrough { "PASS" } else { "DRAW" },
+        cx + 10.0,
+        cy + 9.0,
+        1.6,
+        mode_fg,
+    );
+    hud_buttons.push(HudButton {
+        x: cx,
+        y: cy,
+        w: mode_w,
+        h: bh,
+        action: HudAction::ToggleMode,
+    });
+    cx += mode_w + 8.0;
+
+    for tool in Tool::ALL {
+        let tw = 34.0;
+        let active = active_tool == tool;
+        let bg = if active { theme.accent_soft } else { theme.surface };
+        fill_rounded_rect(pixmap, cx, cy, tw, bh, 6.0, bg);
+        if active {
+            stroke_rounded_rect(pixmap, cx, cy, tw, bh, 6.0, 1.5, theme.accent);
+        }
+        draw_tiny_text(
+            pixmap,
+            tool.short_label(),
+            cx + 5.0,
+            cy + 9.0,
+            1.4,
+            if active { theme.accent } else { theme.text },
+        );
+        hud_buttons.push(HudButton {
+            x: cx,
+            y: cy,
+            w: tw,
+            h: bh,
+            action: HudAction::SelectTool(tool),
+        });
+        cx += tw + 4.0;
+    }
+
+    cx += 4.0;
+    for (idx, &col) in theme.palette.iter().take(6).enumerate() {
+        let sw = 18.0;
+        let sy = cy + 4.0;
+        let selected = active_color == col;
+        fill_circle(pixmap, cx + sw * 0.5, sy + sw * 0.5, sw * 0.5, col);
+        if selected {
+            stroke_circle(
+                pixmap,
+                cx + sw * 0.5,
+                sy + sw * 0.5,
+                sw * 0.5 + 2.0,
+                1.6,
+                [255, 255, 255, 240],
+            );
+        }
+        hud_buttons.push(HudButton {
+            x: cx - 2.0,
+            y: cy,
+            w: sw + 4.0,
+            h: bh,
+            action: HudAction::SelectColor(idx),
+        });
+        cx += sw + 5.0;
+    }
+
+    cx += 4.0;
+    let actions = [
+        ("UND", 34.0, HudAction::Undo, theme.surface),
+        ("CLR", 34.0, HudAction::Clear, theme.surface),
+        ("X", 24.0, HudAction::Quit, [120, 40, 44, 220]),
+    ];
+    for (label, aw, action, bg) in actions {
+        fill_rounded_rect(pixmap, cx, cy, aw, bh, 6.0, bg);
+        draw_tiny_text(
+            pixmap,
+            label,
+            cx + if aw < 28.0 { 8.0 } else { 5.0 },
+            cy + 9.0,
+            1.4,
+            theme.text,
+        );
+        hud_buttons.push(HudButton {
+            x: cx,
+            y: cy,
+            w: aw,
+            h: bh,
+            action,
+        });
+        cx += aw + 4.0;
     }
 }
 
@@ -827,6 +906,7 @@ impl CompositorHandler for LosaApp {
         _surface: &wl_surface::WlSurface,
         _time: u32,
     ) {
+        self.frame_pending = false;
         if self.needs_redraw {
             self.draw(qh);
             self.needs_redraw = false;
@@ -881,6 +961,7 @@ impl LayerShellHandler for LosaApp {
             self.height = configure.new_size.1;
         }
         self.configured = true;
+        self.committed_dirty = true;
         self.needs_redraw = true;
         self.draw(qh);
         self.needs_redraw = false;
@@ -962,6 +1043,7 @@ impl PointerHandler for LosaApp {
                 PointerEventKind::Leave { .. } => {
                     self.pointer_inside = false;
                     if self.canvas.end_stroke() {
+                        self.committed_dirty = true;
                         self.needs_redraw = true;
                     }
                 }
@@ -982,12 +1064,14 @@ impl PointerHandler for LosaApp {
                         }
                     } else if button == BTN_RIGHT {
                         if self.canvas.undo() {
+                            self.committed_dirty = true;
                             self.needs_redraw = true;
                         }
                     }
                 }
                 PointerEventKind::Release { button, .. } => {
                     if button == BTN_LEFT && self.canvas.end_stroke() {
+                        self.committed_dirty = true;
                         self.needs_redraw = true;
                     }
                 }
@@ -1041,36 +1125,43 @@ impl KeyboardHandler for LosaApp {
             Keysym::_1 => {
                 self.canvas.tool = Tool::Pen;
                 self.cursor_dirty = true;
+                self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::_2 => {
                 self.canvas.tool = Tool::Highlighter;
                 self.cursor_dirty = true;
+                self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::_3 => {
                 self.canvas.tool = Tool::Arrow;
                 self.cursor_dirty = true;
+                self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::_4 => {
                 self.canvas.tool = Tool::Line;
                 self.cursor_dirty = true;
+                self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::_5 => {
                 self.canvas.tool = Tool::Rect;
                 self.cursor_dirty = true;
+                self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::_6 => {
                 self.canvas.tool = Tool::Circle;
                 self.cursor_dirty = true;
+                self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::_7 => {
                 self.canvas.tool = Tool::Eraser;
                 self.cursor_dirty = true;
+                self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::bracketleft | Keysym::minus => {
@@ -1085,26 +1176,31 @@ impl KeyboardHandler for LosaApp {
             }
             Keysym::z if self.modifiers.ctrl => {
                 if self.canvas.undo() {
+                    self.committed_dirty = true;
                     self.needs_redraw = true;
                 }
             }
             Keysym::y if self.modifiers.ctrl => {
                 if self.canvas.redo() {
+                    self.committed_dirty = true;
                     self.needs_redraw = true;
                 }
             }
             Keysym::u => {
                 if self.canvas.undo() {
+                    self.committed_dirty = true;
                     self.needs_redraw = true;
                 }
             }
             Keysym::r => {
                 if self.canvas.redo() {
+                    self.committed_dirty = true;
                     self.needs_redraw = true;
                 }
             }
             Keysym::c | Keysym::Delete => {
                 if self.canvas.clear() {
+                    self.committed_dirty = true;
                     self.needs_redraw = true;
                 }
             }

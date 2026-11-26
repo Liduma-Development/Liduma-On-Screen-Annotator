@@ -11,6 +11,10 @@ It provides:
 
 ## Changelog
 
+### 2026-11-26 — Performance Optimization (Zero-Alloc Cached Layer + Vsync Pacing + Dirty Damage)
+- Split `CanvasState::render` into `render_committed`, `render_active`, and `active_bounds` in `src/canvas.rs` so finished strokes and the HUD are cached in `committed_rgba` and never re-rasterized during pointer drag.
+- Added persistent `committed_rgba` and `frame_rgba` buffers in `src/overlay.rs` (eliminating per-frame ~4 MB heap allocations), single-pass RGBA→BGRA copy into triple-buffered `SlotPool`, dirty-rectangle `surface.damage_buffer`, and `frame_pending` vsync pacing via `wl_surface.frame`.
+
 ### 2026-11-26 — Single Stripped Executable & Local Install
 - Added `[profile.release]` (`strip = true`, `lto = "thin"`, `codegen-units = 1`, `panic = "abort"`) in `Cargo.toml` to produce a compact single stripped executable (`target/release/losa`).
 - Installed `losa` to `~/.local/bin/losa` for direct invocation from anywhere in `$PATH`.

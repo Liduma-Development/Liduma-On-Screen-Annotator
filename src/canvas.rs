@@ -169,13 +169,45 @@ impl CanvasState {
         true
     }
 
-    /// Render all committed strokes plus the active in-progress stroke into `pixmap`.
-    pub fn render(&self, pixmap: &mut PixmapMut<'_>) {
+    /// Render all committed strokes into `pixmap`.
+    pub fn render_committed(&self, pixmap: &mut PixmapMut<'_>) {
         for s in &self.strokes {
             draw_annotation(pixmap, s);
         }
+    }
+
+    /// Render only the active in-progress stroke into `pixmap`.
+    pub fn render_active(&self, pixmap: &mut PixmapMut<'_>) {
         if let Some(active) = &self.active {
             draw_annotation(pixmap, active);
+        }
+    }
+
+    /// Bounding box `(x, y, w, h)` of the active stroke, padded for stroke width & arrowheads.
+    pub fn active_bounds(&self, max_w: u32, max_h: u32) -> Option<(i32, i32, i32, i32)> {
+        let active = self.active.as_ref()?;
+        if active.points.is_empty() {
+            return None;
+        }
+        let mut min_x = f32::MAX;
+        let mut min_y = f32::MAX;
+        let mut max_x = f32::MIN;
+        let mut max_y = f32::MIN;
+        for p in &active.points {
+            min_x = min_x.min(p.x);
+            min_y = min_y.min(p.y);
+            max_x = max_x.max(p.x);
+            max_y = max_y.max(p.y);
+        }
+        let pad = (active.width * 4.0).max(40.0);
+        let x0 = (min_x - pad).floor().max(0.0) as i32;
+        let y0 = (min_y - pad).floor().max(0.0) as i32;
+        let x1 = (max_x + pad).ceil().min(max_w as f32) as i32;
+        let y1 = (max_y + pad).ceil().min(max_h as f32) as i32;
+        if x1 > x0 && y1 > y0 {
+            Some((x0, y0, x1 - x0, y1 - y0))
+        } else {
+            None
         }
     }
 }
