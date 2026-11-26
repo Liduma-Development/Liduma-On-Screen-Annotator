@@ -527,10 +527,11 @@ impl X11App {
         let active_rect = self.canvas.active_bounds(width, height);
         let ind_rect = indicator_bounds(pointer_opt, &trail_pts, self.canvas.width, width, height);
         let curr_active_rect = union_rect(active_rect, ind_rect);
+        let dirty_patch = union_rect(self.prev_active_rect, curr_active_rect);
 
         if full_damage {
             self.put_bgra_strips(0, 0, width, height, &self.committed_bgra);
-        } else if let Some((px, py, pw, ph)) = curr_active_rect {
+        } else if let Some((px, py, pw, ph)) = dirty_patch {
             let pw_u = pw as u32;
             let ph_u = ph as u32;
             let patch_bytes = (pw_u * ph_u * 4) as usize;
@@ -585,10 +586,7 @@ impl X11App {
         let (dmg_x, dmg_y, dmg_w, dmg_h) = if full_damage {
             (0, 0, width as i32, height as i32)
         } else {
-            match union_rect(self.prev_active_rect, curr_active_rect) {
-                Some(r) => r,
-                None => (0, 0, width as i32, height as i32),
-            }
+            dirty_patch.unwrap_or((0, 0, width as i32, height as i32))
         };
         self.prev_active_rect = curr_active_rect;
 

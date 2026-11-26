@@ -558,6 +558,7 @@ impl LosaApp {
         buf_slice[..needed].copy_from_slice(&self.committed_bgra);
 
         // If an active stroke, pointer dot, or eraser trail is visible, rasterize & swizzle ONLY its bounding patch
+        let dirty_patch = union_rect(self.prev_active_rect, curr_active_rect);
         if let Some((px, py, pw, ph)) = curr_active_rect {
             let pw_u = pw as u32;
             let ph_u = ph as u32;
@@ -613,10 +614,7 @@ impl LosaApp {
         let (dmg_x, dmg_y, dmg_w, dmg_h) = if full_damage {
             (0, 0, width as i32, height as i32)
         } else {
-            match union_rect(self.prev_active_rect, curr_active_rect) {
-                Some(r) => r,
-                None => (0, 0, width as i32, height as i32),
-            }
+            dirty_patch.unwrap_or((0, 0, width as i32, height as i32))
         };
         self.prev_active_rect = curr_active_rect;
 

@@ -470,9 +470,9 @@ pub fn render_pointer_indicator(
     let cx = x + dx;
     let cy = y + dy;
     let r = match tool {
-        Tool::Highlighter => (brush_width * 1.15).clamp(10.0, 20.0),
-        Tool::Eraser => (brush_width * 1.35).clamp(11.0, 22.0),
-        _ => (brush_width * 0.95).clamp(8.5, 18.0),
+        Tool::Highlighter => (brush_width * 1.6).max(6.0),
+        Tool::Eraser => (brush_width * 1.5).max(12.0),
+        _ => (brush_width * 0.5).max(2.0),
     };
 
     if tool == Tool::Eraser {
@@ -480,16 +480,16 @@ pub fn render_pointer_indicator(
         if let Some(c) = PathBuilder::from_circle(cx, cy, r) {
             let mut p = Paint::default();
             p.anti_alias = true;
-            p.set_color(Color::from_rgba8(20, 20, 24, 170));
+            p.set_color(Color::from_rgba8(20, 20, 24, 150));
             let s = SkiaStroke {
-                width: 3.0,
+                width: 2.5,
                 ..SkiaStroke::default()
             };
             pixmap.stroke_path(&c, &p, &s, Transform::identity(), None);
 
             p.set_color(Color::from_rgba8(255, 255, 255, 220));
             let s_in = SkiaStroke {
-                width: 1.5,
+                width: 1.2,
                 ..SkiaStroke::default()
             };
             pixmap.stroke_path(&c, &p, &s_in, Transform::identity(), None);
@@ -497,11 +497,11 @@ pub fn render_pointer_indicator(
         return;
     }
 
-    // Subtle dark outer halo for contrast on white windows
-    if let Some(halo) = PathBuilder::from_circle(cx, cy, r + 1.0) {
+    // Subtle 0.75px contrasting rim so the exact-diameter dot stays visible on any background
+    if let Some(halo) = PathBuilder::from_circle(cx, cy, r + 0.75) {
         let mut p = Paint::default();
         p.anti_alias = true;
-        p.set_color(Color::from_rgba8(0, 0, 0, 90));
+        p.set_color(Color::from_rgba8(0, 0, 0, 100));
         pixmap.fill_path(
             &halo,
             &p,
@@ -511,11 +511,11 @@ pub fn render_pointer_indicator(
         );
     }
 
-    // Solid colored dot underneath the system cursor tip
+    // Solid colored dot matching the drawn line diameter
     if let Some(dot) = PathBuilder::from_circle(cx, cy, r) {
         let mut p = Paint::default();
         p.anti_alias = true;
-        p.set_color(to_skia_color(color, 0.92));
+        p.set_color(to_skia_color(color, 0.95));
         pixmap.fill_path(
             &dot,
             &p,
@@ -526,35 +526,74 @@ pub fn render_pointer_indicator(
     }
 }
 
-/// Render a smooth tapered, fading tail behind the moving eraser pointer.
+/// Render a smooth, uniform tapered ribbon tail behind the moving eraser pointer (no overlapping circles).
 pub fn render_eraser_trail(pixmap: &mut PixmapMut<'_>, trail: &[TrailPoint], dx: f32, dy: f32) {
     if trail.len() < 2 {
         return;
     }
-    let mut paint = Paint::default();
-    paint.anti_alias = true;
 
-    for win in trail.windows(2) {
-        let a = win[0];
-        let b = win[1];
-        let f = ((a.freshness + b.freshness) * 0.5).clamp(0.0, 1.0);
-        let alpha = (f * f * 175.0) as u8;
-        if alpha < 4 {
-            continue;
+    let n = trail.len();
+    let mut left_pts = Vec::with_capacity(n);
+    let mut right_pts = Vec::with_capacity(n);
+
+    for i in 0..n {
+        let p = trail[i];
+        let (tx, ty) = if i == 0 {
+            (trail[1].x - p.x, trail[1].y - p.y)
+        } else if i == n - 1 {
+            (p.x - trail[n - 2].x, p.y - trail[n - 2].y)
+        } else {
+            (trail[i + 1].x - trail[i - 1].x, trail[i + 1].y - trail[i - 1].y)
+        };
+        let len = (tx * tx + ty * ty).sqrt().max(1e-4);
+        let nx = -ty / len;
+        let ny = tx / len;
+        let half_w = 0.5 + p.freshness.clamp(0.0, 1.0) * 3.5;
+
+        left_pts.push((p.x + dx + nx * half_w, p.y + dy + ny * half_w));
+        right_pts.push((p.x + dx - nx * half_w, p.y + dy - ny * half_w));
+    }
+
+    let mut pb = PathBuilder::new();
+    pb.move_to(left_pts[0].0, left_pts[0].1);
+    for &(lx, ly) in &left_pts[1..] {
+        pb.line_to(lx, ly);
+    }
+    // Smooth tip at the cursor end
+    let last = trail[n - 1];
+    pb.line_to(last.x + dx, last.y + dy);
+    for &(rx, ry) in right_pts.iter().rev() {
+        pb.line_to(rx, ry);
+    }
+    pb.close();
+
+    if let Some(path) = pb.finish() {
+        let first = trail[0];
+        let head_alpha = (last.freshness.clamp(0.0, 1.0) * 185.0) as u8;
+        if head_alpha < 4 {
+            return;
         }
-        let width = 1.5 + f * 6.5;
-        let mut pb = PathBuilder::new();
-        pb.move_to(a.x + dx, a.y + dy);
-        pb.line_to(b.x + dx, b.y + dy);
-        if let Some(path) = pb.finish() {
-            paint.set_color(Color::from_rgba8(255, 255, 255, alpha));
-            let stroke = SkiaStroke {
-                width,
-                line_cap: LineCap::Round,
-                line_join: LineJoin::Round,
-                ..SkiaStroke::default()
-            };
-            pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+        let grad = tiny_skia::LinearGradient::new(
+            tiny_skia::Point::from_xy(first.x + dx, first.y + dy),
+            tiny_skia::Point::from_xy(last.x + dx, last.y + dy),
+            vec![
+                tiny_skia::GradientStop::new(0.0, Color::from_rgba8(255, 255, 255, 0)),
+                tiny_skia::GradientStop::new(1.0, Color::from_rgba8(255, 255, 255, head_alpha)),
+            ],
+            tiny_skia::SpreadMode::Pad,
+            Transform::identity(),
+        );
+        if let Some(shader) = grad {
+            let mut paint = Paint::default();
+            paint.anti_alias = true;
+            paint.shader = shader;
+            pixmap.fill_path(
+                &path,
+                &paint,
+                tiny_skia::FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     }
 }

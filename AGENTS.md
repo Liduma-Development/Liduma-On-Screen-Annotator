@@ -11,6 +11,11 @@ It provides:
 
 ## Changelog
 
+### 2026-11-27 — Exact-Diameter Pointer Dot, Smooth Ribbon Eraser Trail, and Ghosting Fix
+- Sized the under-cursor pointer dot (`render_pointer_indicator` in `src/canvas.rs`) to match the exact drawn line diameter (`brush_width * 0.5` radius, min `2.0px`) instead of an oversized `8.5px+` radius.
+- Replaced segmented round-cap strokes in `render_eraser_trail` (`src/canvas.rs`) with a single filled tapered polygon using `LinearGradient`, eliminating overlapping circle artifacts inside the eraser tail.
+- Fixed X11/Wayland dirty-patch clearing (`dirty_patch = union_rect(prev_active_rect, curr_active_rect)` in `src/x11_overlay.rs` and `src/overlay.rs`) so moving the pointer never leaves crescent ghosting artifacts.
+
 ### 2026-11-27 — Mouse/Terminal Input Fix, Light/Dark Theme Mode, and Transparent Logo
 - Fixed Wayland overlay input/rendering stalls (`src/overlay.rs`): added a 40ms timeout guard on `frame_pending` so redraws never deadlock if a compositor frame callback is delayed, ensured `pointer_inside` is updated on `Motion` and `Press` (so mouse drawing works immediately even when launched over a terminal), and explicitly called `update_input_region` on `configure`.
 - Added `ThemeMode` (`Auto`, `Dark`, `Light`) in `src/theme.rs`, persisted in `src/config.rs`, exposed via `--dark` / `--light` CLI flags (`src/main.rs`), `SetThemeMode`/`CycleThemeMode` IPC (`src/ipc.rs`), the HUD Settings popover (`THEME: AUTO/DARK/LIGHT`), and TUI (`t` keybind + Light/Dark terminal styling in `src/tui.rs`).
