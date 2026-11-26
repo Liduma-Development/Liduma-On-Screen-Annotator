@@ -1,4 +1,5 @@
 mod canvas;
+mod config;
 mod ipc;
 mod overlay;
 mod theme;

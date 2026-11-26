@@ -18,7 +18,8 @@ use ratatui::widgets::canvas::{Canvas, Line as CanvasLine, Rectangle};
 use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph};
 use ratatui::{Frame, Terminal};
 
-use crate::canvas::{Annotation, CanvasState, Tool};
+use crate::canvas::{Annotation, CanvasState, EraserMode, Tool};
+use crate::config::{load_config, save_config, LosaConfig};
 use crate::ipc::{send_command, IpcCommand, OverlayState};
 use crate::theme::{Rgba, Theme};
 
@@ -42,7 +43,8 @@ struct TuiApp {
 
 impl TuiApp {
     fn new(theme: Theme) -> Self {
-        let local_canvas = CanvasState::new(theme.accent);
+        let mut local_canvas = CanvasState::new(theme.accent);
+        local_canvas.eraser_mode = load_config().eraser_mode;
         let mut app = Self {
             theme,
             tab: TuiTab::Remote,
@@ -109,6 +111,17 @@ impl TuiApp {
         }
     }
 
+    fn active_eraser_mode(&self) -> EraserMode {
+        if self.tab == TuiTab::Remote {
+            self.overlay_state
+                .as_ref()
+                .map(|s| s.eraser_mode)
+                .unwrap_or(self.local_canvas.eraser_mode)
+        } else {
+            self.local_canvas.eraser_mode
+        }
+    }
+
     fn send_or_local(&mut self, cmd: IpcCommand) {
         if self.tab == TuiTab::Remote && self.overlay_connected {
             match send_command(&cmd) {
@@ -125,6 +138,15 @@ impl TuiApp {
                 IpcCommand::SetTool(t) => self.local_canvas.tool = t,
                 IpcCommand::SetColor(c) => self.local_canvas.color = c,
                 IpcCommand::SetWidth(w) => self.local_canvas.width = w.clamp(1.0, 32.0),
+                IpcCommand::SetEraserMode(m) => {
+                    self.local_canvas.eraser_mode = m;
+                    save_config(&LosaConfig { eraser_mode: m });
+                }
+                IpcCommand::ToggleEraserMode => {
+                    let m = self.local_canvas.eraser_mode.toggle();
+                    self.local_canvas.eraser_mode = m;
+                    save_config(&LosaConfig { eraser_mode: m });
+                }
                 IpcCommand::Undo => {
                     self.local_canvas.undo();
                 }
@@ -223,6 +245,10 @@ pub fn run_tui() -> Result<(), String> {
                         KeyCode::Char('u') => app.send_or_local(IpcCommand::Undo),
                         KeyCode::Char('r') => app.send_or_local(IpcCommand::Redo),
                         KeyCode::Char('c') => app.send_or_local(IpcCommand::Clear),
+                        KeyCode::Char('e') => {
+                            app.send_or_local(IpcCommand::ToggleEraserMode);
+                            app.status_msg = format!("Eraser mode: {}", app.active_eraser_mode().label());
+                        }
                         KeyCode::Char('x') if app.overlay_connected => {
                             let _ = send_command(&IpcCommand::Quit);
                             app.overlay_connected = false;
@@ -252,10 +278,22 @@ pub fn run_tui() -> Result<(), String> {
                         match m.kind {
                             MouseEventKind::Down(MouseButton::Left) => {
                                 app.drawing_local = true;
-                                app.local_canvas.begin_stroke(nx * 100.0, (1.0 - ny) * 100.0);
+                                if app.local_canvas.tool == Tool::Eraser
+                                    && app.local_canvas.eraser_mode == EraserMode::Instant
+                                {
+                                    app.local_canvas.erase_at(nx * 100.0, (1.0 - ny) * 100.0);
+                                } else {
+                                    app.local_canvas.begin_stroke(nx * 100.0, (1.0 - ny) * 100.0);
+                                }
                             }
                             MouseEventKind::Drag(MouseButton::Left) if app.drawing_local => {
-                                app.local_canvas.extend_stroke(nx * 100.0, (1.0 - ny) * 100.0);
+                                if app.local_canvas.tool == Tool::Eraser
+                                    && app.local_canvas.eraser_mode == EraserMode::Instant
+                                {
+                                    app.local_canvas.erase_at(nx * 100.0, (1.0 - ny) * 100.0);
+                                } else {
+                                    app.local_canvas.extend_stroke(nx * 100.0, (1.0 - ny) * 100.0);
+                                }
                             }
                             MouseEventKind::Up(MouseButton::Left) => {
                                 app.drawing_local = false;
@@ -326,6 +364,8 @@ fn draw_ui(f: &mut Frame, app: &TuiApp) -> Rect {
         ),
         Span::raw("  │  State: "),
         Span::styled(mode_text, Style::default().fg(accent).add_modifier(Modifier::BOLD)),
+        Span::raw("  │  Eraser: "),
+        Span::styled(app.active_eraser_mode().label(), Style::default().fg(accent).add_modifier(Modifier::BOLD)),
     ]))
     .block(
         Block::default()
@@ -346,6 +386,15 @@ fn draw_ui(f: &mut Frame, app: &TuiApp) -> Rect {
         .split(body[0]);
 
     let active_tool = app.active_tool();
+    let tool_icon = |t: Tool| match t {
+        Tool::Pen => "✎",
+        Tool::Highlighter => "🖍",
+        Tool::Arrow => "↗",
+        Tool::Line => "╱",
+        Tool::Rect => "□",
+        Tool::Circle => "○",
+        Tool::Eraser => "⌫",
+    };
     let tool_items: Vec<ListItem> = Tool::ALL
         .iter()
         .enumerate()
@@ -356,7 +405,7 @@ fn draw_ui(f: &mut Frame, app: &TuiApp) -> Rect {
             } else {
                 Style::default()
             };
-            ListItem::new(format!("{marker}[{}] {}", i + 1, t.label())).style(style)
+            ListItem::new(format!("{marker}[{}] {} {}", i + 1, tool_icon(t), t.label())).style(style)
         })
         .collect();
     let tools_list = List::new(tool_items).block(
@@ -482,7 +531,9 @@ fn draw_ui(f: &mut Frame, app: &TuiApp) -> Rect {
         Span::styled("[/]", Style::default().fg(accent).add_modifier(Modifier::BOLD)),
         Span::raw(": Size  "),
         Span::styled("u/r/c", Style::default().fg(accent).add_modifier(Modifier::BOLD)),
-        Span::raw(": Undo/Redo/Clear  "),
+        Span::raw(": Undo/Redo/Clr  "),
+        Span::styled("e", Style::default().fg(accent).add_modifier(Modifier::BOLD)),
+        Span::raw(": EraserMode  "),
         Span::styled("s/x", Style::default().fg(accent).add_modifier(Modifier::BOLD)),
         Span::raw(": Start/Stop  "),
         Span::styled("q", Style::default().fg(accent).add_modifier(Modifier::BOLD)),

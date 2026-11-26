@@ -53,6 +53,31 @@ impl Tool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum EraserMode {
+    /// Immediately delete any whole stroke or shape touched by the eraser.
+    #[default]
+    Instant,
+    /// Classic pixel-level brush eraser.
+    Pixel,
+}
+
+impl EraserMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            EraserMode::Instant => "Instant",
+            EraserMode::Pixel => "Pixel",
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            EraserMode::Instant => EraserMode::Pixel,
+            EraserMode::Pixel => EraserMode::Instant,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     pub x: f32,
@@ -68,11 +93,20 @@ pub struct Annotation {
 }
 
 #[derive(Debug, Clone)]
+pub enum HistoryEntry {
+    Added,
+    Erased(usize, Annotation),
+}
+
+#[derive(Debug, Clone)]
 pub struct CanvasState {
     pub strokes: Vec<Annotation>,
     pub redo_stack: Vec<Annotation>,
+    pub undo_ops: Vec<HistoryEntry>,
+    pub redo_ops: Vec<HistoryEntry>,
     pub active: Option<Annotation>,
     pub tool: Tool,
+    pub eraser_mode: EraserMode,
     pub color: Rgba,
     pub width: f32,
 }
@@ -82,8 +116,11 @@ impl CanvasState {
         Self {
             strokes: Vec::new(),
             redo_stack: Vec::new(),
+            undo_ops: Vec::new(),
+            redo_ops: Vec::new(),
             active: None,
             tool: Tool::Pen,
+            eraser_mode: EraserMode::Instant,
             color: default_color,
             width: 4.0,
         }
@@ -134,29 +171,74 @@ impl CanvasState {
                 });
             }
             self.strokes.push(active);
+            self.undo_ops.push(HistoryEntry::Added);
             self.redo_stack.clear();
+            self.redo_ops.clear();
             true
         } else {
             false
         }
+    }
+
+    /// Instant-erase any whole stroke/shape touched at `(x, y)`. Returns true if anything was removed.
+    pub fn erase_at(&mut self, x: f32, y: f32) -> bool {
+        let radius = (self.width * 1.5).max(12.0);
+        let mut removed = false;
+        let mut idx = self.strokes.len();
+        while idx > 0 {
+            idx -= 1;
+            if self.strokes[idx].tool != Tool::Eraser
+                && hit_test_annotation(&self.strokes[idx], x, y, radius)
+            {
+                let ann = self.strokes.remove(idx);
+                self.undo_ops.push(HistoryEntry::Erased(idx, ann));
+                self.redo_stack.clear();
+                self.redo_ops.clear();
+                removed = true;
+            }
+        }
+        removed
     }
 
     pub fn undo(&mut self) -> bool {
-        if let Some(s) = self.strokes.pop() {
-            self.redo_stack.push(s);
-            true
-        } else {
-            false
+        match self.undo_ops.pop() {
+            Some(HistoryEntry::Added) => {
+                if let Some(s) = self.strokes.pop() {
+                    self.redo_stack.push(s);
+                    self.redo_ops.push(HistoryEntry::Added);
+                    return true;
+                }
+            }
+            Some(HistoryEntry::Erased(idx, ann)) => {
+                let pos = idx.min(self.strokes.len());
+                self.strokes.insert(pos, ann);
+                self.redo_ops.push(HistoryEntry::Erased(pos, self.strokes[pos].clone()));
+                return true;
+            }
+            None => {}
         }
+        false
     }
 
     pub fn redo(&mut self) -> bool {
-        if let Some(s) = self.redo_stack.pop() {
-            self.strokes.push(s);
-            true
-        } else {
-            false
+        match self.redo_ops.pop() {
+            Some(HistoryEntry::Added) => {
+                if let Some(s) = self.redo_stack.pop() {
+                    self.strokes.push(s);
+                    self.undo_ops.push(HistoryEntry::Added);
+                    return true;
+                }
+            }
+            Some(HistoryEntry::Erased(idx, _)) => {
+                if idx < self.strokes.len() {
+                    let ann = self.strokes.remove(idx);
+                    self.undo_ops.push(HistoryEntry::Erased(idx, ann));
+                    return true;
+                }
+            }
+            None => {}
         }
+        false
     }
 
     pub fn clear(&mut self) -> bool {
@@ -165,6 +247,8 @@ impl CanvasState {
         }
         self.strokes.clear();
         self.redo_stack.clear();
+        self.undo_ops.clear();
+        self.redo_ops.clear();
         self.active = None;
         true
     }
@@ -439,9 +523,120 @@ pub fn render_dot_cursor(size: u32, color: Rgba, brush_width: f32, tool: Tool) -
     pixmap
 }
 
+fn hit_test_annotation(ann: &Annotation, x: f32, y: f32, radius: f32) -> bool {
+    if ann.points.is_empty() {
+        return false;
+    }
+    let tol = radius + ann.width * 0.5;
+    let tol_sq = tol * tol;
+
+    match ann.tool {
+        Tool::Pen | Tool::Highlighter | Tool::Eraser => {
+            if ann.points.len() == 1 {
+                let p = ann.points[0];
+                return (x - p.x).powi(2) + (y - p.y).powi(2) <= tol_sq;
+            }
+            ann.points
+                .windows(2)
+                .any(|w| dist_sq_to_segment(x, y, w[0].x, w[0].y, w[1].x, w[1].y) <= tol_sq)
+        }
+        Tool::Line | Tool::Arrow => {
+            if ann.points.len() < 2 {
+                return false;
+            }
+            let p0 = ann.points[0];
+            let p1 = *ann.points.last().unwrap();
+            dist_sq_to_segment(x, y, p0.x, p0.y, p1.x, p1.y) <= tol_sq
+        }
+        Tool::Rect => {
+            if ann.points.len() < 2 {
+                return false;
+            }
+            let p0 = ann.points[0];
+            let p1 = *ann.points.last().unwrap();
+            let min_x = p0.x.min(p1.x);
+            let max_x = p0.x.max(p1.x);
+            let min_y = p0.y.min(p1.y);
+            let max_y = p0.y.max(p1.y);
+            dist_sq_to_segment(x, y, min_x, min_y, max_x, min_y) <= tol_sq
+                || dist_sq_to_segment(x, y, max_x, min_y, max_x, max_y) <= tol_sq
+                || dist_sq_to_segment(x, y, max_x, max_y, min_x, max_y) <= tol_sq
+                || dist_sq_to_segment(x, y, min_x, max_y, min_x, min_y) <= tol_sq
+        }
+        Tool::Circle => {
+            if ann.points.len() < 2 {
+                return false;
+            }
+            let p0 = ann.points[0];
+            let p1 = *ann.points.last().unwrap();
+            let cx = (p0.x + p1.x) * 0.5;
+            let cy = (p0.y + p1.y) * 0.5;
+            let rx = ((p0.x - p1.x).abs() * 0.5).max(1.0);
+            let ry = ((p0.y - p1.y).abs() * 0.5).max(1.0);
+            let nx = (x - cx) / rx;
+            let ny = (y - cy) / ry;
+            let d = (nx * nx + ny * ny).sqrt();
+            if d < 1e-4 {
+                return rx.min(ry) <= tol;
+            }
+            let approx_dist = (d - 1.0).abs() * rx.min(ry);
+            approx_dist <= tol
+        }
+    }
+}
+
+fn dist_sq_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let dx = bx - ax;
+    let dy = by - ay;
+    let len_sq = dx * dx + dy * dy;
+    if len_sq < 1e-6 {
+        return (px - ax).powi(2) + (py - ay).powi(2);
+    }
+    let t = (((px - ax) * dx + (py - ay) * dy) / len_sq).clamp(0.0, 1.0);
+    let proj_x = ax + t * dx;
+    let proj_y = ay + t * dy;
+    (px - proj_x).powi(2) + (py - proj_y).powi(2)
+}
+
 /// Convert tiny-skia's premultiplied RGBA8888 bytes into Wayland `wl_shm` premultiplied ARGB8888 (little-endian BGRA).
 pub fn rgba_to_bgra_inplace(pixels: &mut [u8]) {
     for px in pixels.chunks_exact_mut(4) {
         px.swap(0, 2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instant_eraser_deletes_whole_circle_and_supports_undo() {
+        let mut c = CanvasState::new([233, 100, 58, 255]);
+        assert_eq!(c.eraser_mode, EraserMode::Instant);
+
+        // Draw circle 1 around (100,100)..(200,200)
+        c.tool = Tool::Circle;
+        c.begin_stroke(100.0, 100.0);
+        c.extend_stroke(200.0, 200.0);
+        c.end_stroke();
+
+        // Draw circle 2 around (400,400)..(500,500)
+        c.begin_stroke(400.0, 400.0);
+        c.extend_stroke(500.0, 500.0);
+        c.end_stroke();
+        assert_eq!(c.strokes.len(), 2);
+
+        // Erase touching circle 1's perimeter (150, 100)
+        c.tool = Tool::Eraser;
+        assert!(c.erase_at(150.0, 100.0));
+        assert_eq!(c.strokes.len(), 1);
+
+        // Moving over circle 2's perimeter (450, 400) deletes it too
+        assert!(c.erase_at(450.0, 400.0));
+        assert_eq!(c.strokes.len(), 0);
+
+        // Undo restores circle 2
+        assert!(c.undo());
+        assert_eq!(c.strokes.len(), 1);
     }
 }

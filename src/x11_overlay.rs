@@ -14,7 +14,8 @@ use x11rb::protocol::xproto::{
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 
-use crate::canvas::{render_dot_cursor, rgba_to_bgra_inplace, CanvasState, Tool};
+use crate::canvas::{render_dot_cursor, rgba_to_bgra_inplace, CanvasState, EraserMode, Tool};
+use crate::config::{load_config, save_config, LosaConfig};
 use crate::ipc::{bind_listener, socket_path, IpcCommand, IpcResponse, OverlayState};
 use crate::overlay::{draw_hud_into, union_rect, HudAction, HudButton};
 use crate::theme::Theme;
@@ -34,6 +35,8 @@ struct X11App {
     cursor_dirty: bool,
 
     passthrough: bool,
+    settings_open: bool,
+    erasing_instant: bool,
     exit: bool,
     needs_redraw: bool,
     committed_dirty: bool,
@@ -120,7 +123,9 @@ pub fn run_x11_overlay() -> Result<(), String> {
     let _ = conn.flush();
 
     let theme = Theme::detect();
-    let canvas = CanvasState::new(theme.accent);
+    let cfg = load_config();
+    let mut canvas = CanvasState::new(theme.accent);
+    canvas.eraser_mode = cfg.eraser_mode;
     let ipc_listener = bind_listener().ok();
 
     let mut app = X11App {
@@ -134,6 +139,8 @@ pub fn run_x11_overlay() -> Result<(), String> {
         dot_cursor: None,
         cursor_dirty: true,
         passthrough: false,
+        settings_open: false,
+        erasing_instant: false,
         exit: false,
         needs_redraw: true,
         committed_dirty: true,
@@ -259,6 +266,7 @@ impl X11App {
         OverlayState {
             passthrough: self.passthrough,
             tool: self.canvas.tool,
+            eraser_mode: self.canvas.eraser_mode,
             color: self.canvas.color,
             width: self.canvas.width,
             stroke_count: self.canvas.strokes.len(),
@@ -322,6 +330,20 @@ impl X11App {
             IpcCommand::SetWidth(w) => {
                 self.canvas.width = w.clamp(1.0, 32.0);
                 self.cursor_dirty = true;
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            IpcCommand::SetEraserMode(m) => {
+                self.canvas.eraser_mode = m;
+                save_config(&LosaConfig { eraser_mode: m });
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            IpcCommand::ToggleEraserMode => {
+                let m = self.canvas.eraser_mode.toggle();
+                self.canvas.eraser_mode = m;
+                save_config(&LosaConfig { eraser_mode: m });
+                self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             IpcCommand::Undo => {
@@ -499,7 +521,10 @@ impl X11App {
                     &mut pixmap,
                     width,
                     self.passthrough,
+                    self.settings_open,
                     self.canvas.tool,
+                    self.canvas.eraser_mode,
+                    self.canvas.width,
                     self.canvas.color,
                     &self.theme,
                     &mut buttons,
@@ -638,8 +663,18 @@ impl X11App {
                         }
                         if !self.passthrough {
                             self.drawing_button = true;
-                            self.canvas.begin_stroke(x, y);
-                            self.needs_redraw = true;
+                            if self.canvas.tool == Tool::Eraser
+                                && self.canvas.eraser_mode == EraserMode::Instant
+                            {
+                                self.erasing_instant = true;
+                                if self.canvas.erase_at(x, y) {
+                                    self.committed_dirty = true;
+                                    self.needs_redraw = true;
+                                }
+                            } else {
+                                self.canvas.begin_stroke(x, y);
+                                self.needs_redraw = true;
+                            }
                         }
                     }
                     3 => {
@@ -662,14 +697,23 @@ impl X11App {
                 }
             }
             Event::MotionNotify(e) => {
-                if !self.passthrough && self.drawing_button && self.canvas.active.is_some() {
-                    self.canvas.extend_stroke(e.event_x as f32, e.event_y as f32);
-                    self.needs_redraw = true;
+                if !self.passthrough && self.drawing_button {
+                    let (x, y) = (e.event_x as f32, e.event_y as f32);
+                    if self.erasing_instant {
+                        if self.canvas.erase_at(x, y) {
+                            self.committed_dirty = true;
+                            self.needs_redraw = true;
+                        }
+                    } else if self.canvas.active.is_some() {
+                        self.canvas.extend_stroke(x, y);
+                        self.needs_redraw = true;
+                    }
                 }
             }
             Event::ButtonRelease(e) => {
                 if e.detail == 1 && self.drawing_button {
                     self.drawing_button = false;
+                    self.erasing_instant = false;
                     if self.canvas.end_stroke() {
                         self.committed_dirty = true;
                         self.needs_redraw = true;
@@ -761,6 +805,30 @@ impl X11App {
                     self.committed_dirty = true;
                     self.needs_redraw = true;
                 }
+            }
+            HudAction::ToggleSettings => {
+                self.settings_open = !self.settings_open;
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            HudAction::ToggleEraserMode => {
+                let m = self.canvas.eraser_mode.toggle();
+                self.canvas.eraser_mode = m;
+                save_config(&LosaConfig { eraser_mode: m });
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            HudAction::WidthDown => {
+                self.canvas.width = (self.canvas.width - 1.0).clamp(1.0, 32.0);
+                self.cursor_dirty = true;
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            HudAction::WidthUp => {
+                self.canvas.width = (self.canvas.width + 1.0).clamp(1.0, 32.0);
+                self.cursor_dirty = true;
+                self.committed_dirty = true;
+                self.needs_redraw = true;
             }
             HudAction::Quit => self.exit = true,
         }

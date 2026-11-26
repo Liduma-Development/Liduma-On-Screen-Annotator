@@ -17,7 +17,7 @@
   - `4` **Line**
   - `5` **Rect**
   - `6` **Circle**
-  - `7` **Eraser**
+  - `7` **Eraser** (**Instant whole-shape erase** by default — touching any stroke, arrow, rect, or circle deletes the whole shape; switchable to classic **Pixel** brush eraser in the `⚙` HUD Settings or TUI `e`)
 - **Interactive TUI (`losa tui`)**:
   - Connects to the running desktop overlay over a Unix socket (`$XDG_RUNTIME_DIR/losa.sock`).
   - Displays a live preview of your desktop annotations, tool/palette controls, and can launch/stop the overlay.

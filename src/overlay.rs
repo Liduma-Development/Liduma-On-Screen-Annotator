@@ -31,7 +31,8 @@ use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
 use wayland_client::{Connection, QueueHandle};
 
-use crate::canvas::{render_dot_cursor, rgba_to_bgra_inplace, CanvasState, Tool};
+use crate::canvas::{render_dot_cursor, rgba_to_bgra_inplace, CanvasState, EraserMode, Tool};
+use crate::config::{load_config, save_config, LosaConfig};
 use crate::ipc::{bind_listener, socket_path, IpcCommand, IpcResponse, OverlayState};
 use crate::theme::{Rgba, Theme};
 
@@ -53,6 +54,10 @@ pub(crate) enum HudAction {
     SelectColor(usize),
     Undo,
     Clear,
+    ToggleSettings,
+    ToggleEraserMode,
+    WidthDown,
+    WidthUp,
     Quit,
 }
 
@@ -97,6 +102,8 @@ struct LosaApp {
     prev_active_rect: Option<(i32, i32, i32, i32)>,
 
     passthrough: bool,
+    settings_open: bool,
+    erasing_instant: bool,
     canvas: CanvasState,
     theme: Theme,
     hud_buttons: Vec<HudButton>,
@@ -138,7 +145,9 @@ pub fn run_overlay() -> Result<(), String> {
     let cursor_surface = compositor_state.create_surface(&qh);
 
     let theme = Theme::detect();
-    let canvas = CanvasState::new(theme.accent);
+    let cfg = load_config();
+    let mut canvas = CanvasState::new(theme.accent);
+    canvas.eraser_mode = cfg.eraser_mode;
     let ipc_listener = bind_listener().ok();
 
     let mut app = LosaApp {
@@ -171,6 +180,8 @@ pub fn run_overlay() -> Result<(), String> {
         patch_rgba: Vec::new(),
         prev_active_rect: None,
         passthrough: false,
+        settings_open: false,
+        erasing_instant: false,
         canvas,
         theme,
         hud_buttons: Vec::new(),
@@ -274,6 +285,7 @@ impl LosaApp {
         OverlayState {
             passthrough: self.passthrough,
             tool: self.canvas.tool,
+            eraser_mode: self.canvas.eraser_mode,
             color: self.canvas.color,
             width: self.canvas.width,
             stroke_count: self.canvas.strokes.len(),
@@ -341,6 +353,20 @@ impl LosaApp {
             IpcCommand::SetWidth(w) => {
                 self.canvas.width = w.clamp(1.0, 32.0);
                 self.cursor_dirty = true;
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            IpcCommand::SetEraserMode(m) => {
+                self.canvas.eraser_mode = m;
+                save_config(&LosaConfig { eraser_mode: m });
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            IpcCommand::ToggleEraserMode => {
+                let m = self.canvas.eraser_mode.toggle();
+                self.canvas.eraser_mode = m;
+                save_config(&LosaConfig { eraser_mode: m });
+                self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             IpcCommand::Undo => {
@@ -460,7 +486,10 @@ impl LosaApp {
                     &mut pixmap,
                     width,
                     self.passthrough,
+                    self.settings_open,
                     self.canvas.tool,
+                    self.canvas.eraser_mode,
+                    self.canvas.width,
                     self.canvas.color,
                     &self.theme,
                     &mut buttons,
@@ -557,19 +586,6 @@ impl LosaApp {
         }
     }
 
-    fn draw_hud(&mut self, pixmap: &mut PixmapMut<'_>) {
-        draw_hud_into(
-            pixmap,
-            self.width,
-            self.passthrough,
-            self.canvas.tool,
-            self.canvas.color,
-            &self.theme,
-            &mut self.hud_buttons,
-            &mut self.hud_rect,
-        );
-    }
-
     fn handle_hud_click(&mut self, x: f32, y: f32, qh: &QueueHandle<Self>) -> bool {
         let hit = self
             .hud_buttons
@@ -607,6 +623,30 @@ impl LosaApp {
                     self.needs_redraw = true;
                 }
             }
+            HudAction::ToggleSettings => {
+                self.settings_open = !self.settings_open;
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            HudAction::ToggleEraserMode => {
+                let m = self.canvas.eraser_mode.toggle();
+                self.canvas.eraser_mode = m;
+                save_config(&LosaConfig { eraser_mode: m });
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            HudAction::WidthDown => {
+                self.canvas.width = (self.canvas.width - 1.0).clamp(1.0, 32.0);
+                self.cursor_dirty = true;
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            HudAction::WidthUp => {
+                self.canvas.width = (self.canvas.width + 1.0).clamp(1.0, 32.0);
+                self.cursor_dirty = true;
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
             HudAction::Quit => self.exit = true,
         }
         true
@@ -635,7 +675,10 @@ pub(crate) fn draw_hud_into(
     pixmap: &mut PixmapMut<'_>,
     width: u32,
     passthrough: bool,
+    settings_open: bool,
     active_tool: Tool,
+    eraser_mode: EraserMode,
+    brush_width: f32,
     active_color: Rgba,
     theme: &Theme,
     hud_buttons: &mut Vec<HudButton>,
@@ -643,15 +686,17 @@ pub(crate) fn draw_hud_into(
 ) {
     hud_buttons.clear();
 
-    let pill_w = 576.0_f32;
+    let pill_w = 574.0_f32;
     let pill_h = 40.0_f32;
     let pill_x = ((width as f32) - pill_w) * 0.5;
     let pill_y = 14.0_f32;
+
+    let total_h = if settings_open { pill_h + 44.0 } else { pill_h };
     *hud_rect = (
         pill_x as i32,
         pill_y as i32,
         pill_w as i32,
-        pill_h as i32,
+        total_h as i32,
     );
 
     fill_rounded_rect(pixmap, pill_x, pill_y, pill_w, pill_h, 12.0, theme.bg);
@@ -691,22 +736,17 @@ pub(crate) fn draw_hud_into(
     });
     cx += mode_w + 8.0;
 
+    // 7 tool buttons with crisp vector icons
     for tool in Tool::ALL {
-        let tw = 34.0;
+        let tw = 28.0;
         let active = active_tool == tool;
         let bg = if active { theme.accent_soft } else { theme.surface };
         fill_rounded_rect(pixmap, cx, cy, tw, bh, 6.0, bg);
         if active {
             stroke_rounded_rect(pixmap, cx, cy, tw, bh, 6.0, 1.5, theme.accent);
         }
-        draw_tiny_text(
-            pixmap,
-            tool.short_label(),
-            cx + 5.0,
-            cy + 9.0,
-            1.4,
-            if active { theme.accent } else { theme.text },
-        );
+        let icon_col = if active { theme.accent } else { theme.text };
+        draw_tool_icon(pixmap, tool, cx, cy, tw, bh, icon_col);
         hud_buttons.push(HudButton {
             x: cx,
             y: cy,
@@ -744,21 +784,30 @@ pub(crate) fn draw_hud_into(
     }
 
     cx += 4.0;
-    let actions = [
-        ("UND", 34.0, HudAction::Undo, theme.surface),
-        ("CLR", 34.0, HudAction::Clear, theme.surface),
-        ("X", 24.0, HudAction::Quit, [120, 40, 44, 220]),
+    // Icon action buttons: Undo, Clear, Settings, Quit
+    let icon_actions: [(HudAction, f32, Rgba, fn(&mut PixmapMut<'_>, f32, f32, f32, f32, Rgba)); 4] = [
+        (HudAction::Undo, 28.0, theme.surface, draw_undo_icon),
+        (HudAction::Clear, 28.0, theme.surface, draw_clear_icon),
+        (
+            HudAction::ToggleSettings,
+            28.0,
+            if settings_open { theme.accent_soft } else { theme.surface },
+            draw_gear_icon,
+        ),
+        (HudAction::Quit, 26.0, [120, 40, 44, 220], draw_close_icon),
     ];
-    for (label, aw, action, bg) in actions {
+
+    for (action, aw, bg, draw_fn) in icon_actions {
         fill_rounded_rect(pixmap, cx, cy, aw, bh, 6.0, bg);
-        draw_tiny_text(
-            pixmap,
-            label,
-            cx + if aw < 28.0 { 8.0 } else { 5.0 },
-            cy + 9.0,
-            1.4,
-            theme.text,
-        );
+        if matches!(action, HudAction::ToggleSettings) && settings_open {
+            stroke_rounded_rect(pixmap, cx, cy, aw, bh, 6.0, 1.5, theme.accent);
+        }
+        let fg = if matches!(action, HudAction::ToggleSettings) && settings_open {
+            theme.accent
+        } else {
+            theme.text
+        };
+        draw_fn(pixmap, cx, cy, aw, bh, fg);
         hud_buttons.push(HudButton {
             x: cx,
             y: cy,
@@ -768,6 +817,214 @@ pub(crate) fn draw_hud_into(
         });
         cx += aw + 4.0;
     }
+
+    // Settings popover bar below pill
+    if settings_open {
+        let sp_w = 340.0_f32;
+        let sp_h = 36.0_f32;
+        let sp_x = pill_x + (pill_w - sp_w) * 0.5;
+        let sp_y = pill_y + pill_h + 6.0;
+        fill_rounded_rect(pixmap, sp_x, sp_y, sp_w, sp_h, 10.0, theme.bg);
+        stroke_rounded_rect(pixmap, sp_x, sp_y, sp_w, sp_h, 10.0, 1.5, theme.accent);
+
+        let scy = sp_y + 5.0;
+        let sbh = 26.0;
+        let mut sx = sp_x + 10.0;
+
+        // Eraser mode toggle
+        let em_w = 184.0;
+        fill_rounded_rect(pixmap, sx, scy, em_w, sbh, 6.0, theme.surface);
+        stroke_rounded_rect(pixmap, sx, scy, em_w, sbh, 6.0, 1.0, theme.accent);
+        let em_label = match eraser_mode {
+            EraserMode::Instant => "ERASER: INSTANT",
+            EraserMode::Pixel => "ERASER: PIXEL",
+        };
+        draw_tiny_text(pixmap, em_label, sx + 10.0, scy + 9.0, 1.5, theme.accent);
+        hud_buttons.push(HudButton {
+            x: sx,
+            y: scy,
+            w: em_w,
+            h: sbh,
+            action: HudAction::ToggleEraserMode,
+        });
+        sx += em_w + 10.0;
+
+        // Width controls: [-] <num> [+]
+        draw_tiny_text(pixmap, "PX", sx, scy + 9.0, 1.4, theme.text_muted);
+        sx += 18.0;
+
+        fill_rounded_rect(pixmap, sx, scy, 24.0, sbh, 6.0, theme.surface);
+        draw_tiny_text(pixmap, "-", sx + 9.0, scy + 9.0, 1.6, theme.text);
+        hud_buttons.push(HudButton {
+            x: sx,
+            y: scy,
+            w: 24.0,
+            h: sbh,
+            action: HudAction::WidthDown,
+        });
+        sx += 28.0;
+
+        let w_str = format!("{:.0}", brush_width);
+        draw_tiny_text(pixmap, &w_str, sx + 4.0, scy + 9.0, 1.5, theme.text);
+        sx += 26.0;
+
+        fill_rounded_rect(pixmap, sx, scy, 24.0, sbh, 6.0, theme.surface);
+        draw_tiny_text(pixmap, "+", sx + 9.0, scy + 9.0, 1.6, theme.text);
+        hud_buttons.push(HudButton {
+            x: sx,
+            y: scy,
+            w: 24.0,
+            h: sbh,
+            action: HudAction::WidthUp,
+        });
+    }
+}
+
+fn stroke_line(
+    pixmap: &mut PixmapMut<'_>,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    width: f32,
+    rgba: Rgba,
+) {
+    let mut pb = PathBuilder::new();
+    pb.move_to(x0, y0);
+    pb.line_to(x1, y1);
+    if let Some(path) = pb.finish() {
+        let mut paint = Paint::default();
+        paint.anti_alias = true;
+        paint.set_color(Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]));
+        let stroke = tiny_skia::Stroke {
+            width,
+            line_cap: tiny_skia::LineCap::Round,
+            line_join: tiny_skia::LineJoin::Round,
+            ..tiny_skia::Stroke::default()
+        };
+        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+}
+
+fn draw_tool_icon(
+    pixmap: &mut PixmapMut<'_>,
+    tool: Tool,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    rgba: Rgba,
+) {
+    let cx = x + w * 0.5;
+    let cy = y + h * 0.5;
+    match tool {
+        Tool::Pen => {
+            // Angled pencil + nib
+            stroke_line(pixmap, cx - 5.0, cy + 5.0, cx + 4.0, cy - 4.0, 2.2, rgba);
+            stroke_line(pixmap, cx - 6.0, cy + 6.0, cx - 4.0, cy + 4.0, 1.4, rgba);
+        }
+        Tool::Highlighter => {
+            // Broad tilted marker + highlight bar
+            stroke_line(pixmap, cx - 3.5, cy + 2.5, cx + 4.0, cy - 5.0, 3.6, rgba);
+            stroke_line(pixmap, cx - 6.0, cy + 6.0, cx + 5.0, cy + 6.0, 1.8, rgba);
+        }
+        Tool::Arrow => {
+            // Diagonal arrow
+            stroke_line(pixmap, cx - 5.5, cy + 5.5, cx + 5.0, cy - 5.0, 1.8, rgba);
+            stroke_line(pixmap, cx + 0.5, cy - 5.0, cx + 5.0, cy - 5.0, 1.8, rgba);
+            stroke_line(pixmap, cx + 5.0, cy - 0.5, cx + 5.0, cy - 5.0, 1.8, rgba);
+        }
+        Tool::Line => {
+            // Diagonal line with endpoints
+            stroke_line(pixmap, cx - 5.5, cy + 5.5, cx + 5.5, cy - 5.5, 1.8, rgba);
+            fill_circle(pixmap, cx - 5.5, cy + 5.5, 1.8, rgba);
+            fill_circle(pixmap, cx + 5.5, cy - 5.5, 1.8, rgba);
+        }
+        Tool::Rect => {
+            stroke_rounded_rect(pixmap, cx - 6.0, cy - 5.0, 12.0, 10.0, 1.5, 1.7, rgba);
+        }
+        Tool::Circle => {
+            stroke_circle(pixmap, cx, cy, 5.5, 1.7, rgba);
+        }
+        Tool::Eraser => {
+            // Classic tilted eraser block
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx - 5.5, cy + 2.0);
+            pb.line_to(cx + 1.0, cy - 5.0);
+            pb.line_to(cx + 6.0, cy - 0.5);
+            pb.line_to(cx - 0.5, cy + 6.0);
+            pb.close();
+            if let Some(path) = pb.finish() {
+                let mut paint = Paint::default();
+                paint.anti_alias = true;
+                paint.set_color(Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]));
+                let stroke = tiny_skia::Stroke {
+                    width: 1.6,
+                    line_join: tiny_skia::LineJoin::Round,
+                    ..tiny_skia::Stroke::default()
+                };
+                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+            stroke_line(pixmap, cx - 2.5, cy - 1.0, cx + 2.5, cy + 3.0, 1.4, rgba);
+            stroke_line(pixmap, cx - 0.5, cy + 6.0, cx + 5.5, cy + 6.0, 1.5, rgba);
+        }
+    }
+}
+
+fn draw_undo_icon(pixmap: &mut PixmapMut<'_>, x: f32, y: f32, w: f32, h: f32, rgba: Rgba) {
+    let cx = x + w * 0.5;
+    let cy = y + h * 0.5;
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx - 5.5, cy - 1.5);
+    pb.line_to(cx + 1.5, cy - 1.5);
+    pb.quad_to(cx + 6.0, cy - 1.5, cx + 6.0, cy + 2.5);
+    pb.quad_to(cx + 6.0, cy + 5.5, cx + 1.0, cy + 5.5);
+    pb.line_to(cx - 3.0, cy + 5.5);
+    if let Some(path) = pb.finish() {
+        let mut paint = Paint::default();
+        paint.anti_alias = true;
+        paint.set_color(Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]));
+        let stroke = tiny_skia::Stroke {
+            width: 1.7,
+            line_cap: tiny_skia::LineCap::Round,
+            ..tiny_skia::Stroke::default()
+        };
+        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+    stroke_line(pixmap, cx - 5.5, cy - 1.5, cx - 2.5, cy - 4.5, 1.7, rgba);
+    stroke_line(pixmap, cx - 5.5, cy - 1.5, cx - 2.5, cy + 1.5, 1.7, rgba);
+}
+
+fn draw_clear_icon(pixmap: &mut PixmapMut<'_>, x: f32, y: f32, w: f32, h: f32, rgba: Rgba) {
+    let cx = x + w * 0.5;
+    let cy = y + h * 0.5;
+    // Trash bin icon
+    stroke_line(pixmap, cx - 5.5, cy - 4.0, cx + 5.5, cy - 4.0, 1.6, rgba);
+    stroke_line(pixmap, cx - 2.0, cy - 6.0, cx + 2.0, cy - 6.0, 1.6, rgba);
+    stroke_rounded_rect(pixmap, cx - 4.2, cy - 3.5, 8.4, 9.5, 1.2, 1.5, rgba);
+    stroke_line(pixmap, cx - 1.5, cy - 1.0, cx - 1.5, cy + 3.5, 1.3, rgba);
+    stroke_line(pixmap, cx + 1.5, cy - 1.0, cx + 1.5, cy + 3.5, 1.3, rgba);
+}
+
+fn draw_gear_icon(pixmap: &mut PixmapMut<'_>, x: f32, y: f32, w: f32, h: f32, rgba: Rgba) {
+    let cx = x + w * 0.5;
+    let cy = y + h * 0.5;
+    stroke_circle(pixmap, cx, cy, 4.0, 1.8, rgba);
+    for i in 0..6 {
+        let ang = (i as f32) * std::f32::consts::PI / 3.0;
+        let x0 = cx + 4.5 * ang.cos();
+        let y0 = cy + 4.5 * ang.sin();
+        let x1 = cx + 6.5 * ang.cos();
+        let y1 = cy + 6.5 * ang.sin();
+        stroke_line(pixmap, x0, y0, x1, y1, 1.8, rgba);
+    }
+}
+
+fn draw_close_icon(pixmap: &mut PixmapMut<'_>, x: f32, y: f32, w: f32, h: f32, rgba: Rgba) {
+    let cx = x + w * 0.5;
+    let cy = y + h * 0.5;
+    stroke_line(pixmap, cx - 4.5, cy - 4.5, cx + 4.5, cy + 4.5, 1.9, rgba);
+    stroke_line(pixmap, cx + 4.5, cy - 4.5, cx - 4.5, cy + 4.5, 1.9, rgba);
 }
 
 fn fill_rounded_rect(
@@ -897,17 +1154,33 @@ fn glyph_3x5(c: char) -> [u8; 5] {
         'C' => [0b011, 0b100, 0b100, 0b100, 0b011],
         'D' => [0b110, 0b101, 0b101, 0b101, 0b110],
         'E' => [0b111, 0b100, 0b110, 0b100, 0b111],
+        'G' => [0b011, 0b100, 0b101, 0b101, 0b011],
         'H' => [0b101, 0b101, 0b111, 0b101, 0b101],
         'I' => [0b111, 0b010, 0b010, 0b010, 0b111],
+        'K' => [0b101, 0b101, 0b110, 0b101, 0b101],
         'L' => [0b100, 0b100, 0b100, 0b100, 0b111],
         'N' => [0b101, 0b111, 0b111, 0b101, 0b101],
         'O' => [0b010, 0b101, 0b101, 0b101, 0b010],
         'P' => [0b110, 0b101, 0b110, 0b100, 0b100],
         'R' => [0b110, 0b101, 0b110, 0b101, 0b101],
         'S' => [0b011, 0b100, 0b010, 0b001, 0b110],
+        'T' => [0b111, 0b010, 0b010, 0b010, 0b010],
         'U' => [0b101, 0b101, 0b101, 0b101, 0b111],
         'W' => [0b101, 0b101, 0b111, 0b111, 0b101],
         'X' => [0b101, 0b101, 0b010, 0b101, 0b101],
+        ':' => [0b000, 0b010, 0b000, 0b010, 0b000],
+        '+' => [0b000, 0b010, 0b111, 0b010, 0b000],
+        '-' => [0b000, 0b000, 0b111, 0b000, 0b000],
+        '0' => [0b111, 0b101, 0b101, 0b101, 0b111],
+        '1' => [0b010, 0b110, 0b010, 0b010, 0b111],
+        '2' => [0b111, 0b001, 0b111, 0b100, 0b111],
+        '3' => [0b111, 0b001, 0b111, 0b001, 0b111],
+        '4' => [0b101, 0b101, 0b111, 0b001, 0b001],
+        '5' => [0b111, 0b100, 0b111, 0b001, 0b111],
+        '6' => [0b111, 0b100, 0b111, 0b101, 0b111],
+        '7' => [0b111, 0b001, 0b001, 0b010, 0b010],
+        '8' => [0b111, 0b101, 0b111, 0b101, 0b111],
+        '9' => [0b111, 0b101, 0b111, 0b001, 0b111],
         _ => [0; 5],
     }
 }
@@ -1074,15 +1347,23 @@ impl PointerHandler for LosaApp {
                 }
                 PointerEventKind::Leave { .. } => {
                     self.pointer_inside = false;
+                    self.erasing_instant = false;
                     if self.canvas.end_stroke() {
                         self.committed_dirty = true;
                         self.needs_redraw = true;
                     }
                 }
                 PointerEventKind::Motion { .. } => {
-                    if !self.passthrough && self.canvas.active.is_some() {
-                        self.canvas.extend_stroke(x, y);
-                        self.needs_redraw = true;
+                    if !self.passthrough {
+                        if self.erasing_instant {
+                            if self.canvas.erase_at(x, y) {
+                                self.committed_dirty = true;
+                                self.needs_redraw = true;
+                            }
+                        } else if self.canvas.active.is_some() {
+                            self.canvas.extend_stroke(x, y);
+                            self.needs_redraw = true;
+                        }
                     }
                 }
                 PointerEventKind::Press { button, .. } => {
@@ -1091,8 +1372,18 @@ impl PointerHandler for LosaApp {
                             continue;
                         }
                         if !self.passthrough {
-                            self.canvas.begin_stroke(x, y);
-                            self.needs_redraw = true;
+                            if self.canvas.tool == Tool::Eraser
+                                && self.canvas.eraser_mode == EraserMode::Instant
+                            {
+                                self.erasing_instant = true;
+                                if self.canvas.erase_at(x, y) {
+                                    self.committed_dirty = true;
+                                    self.needs_redraw = true;
+                                }
+                            } else {
+                                self.canvas.begin_stroke(x, y);
+                                self.needs_redraw = true;
+                            }
                         }
                     } else if button == BTN_RIGHT {
                         if self.canvas.undo() {
@@ -1102,9 +1393,12 @@ impl PointerHandler for LosaApp {
                     }
                 }
                 PointerEventKind::Release { button, .. } => {
-                    if button == BTN_LEFT && self.canvas.end_stroke() {
-                        self.committed_dirty = true;
-                        self.needs_redraw = true;
+                    if button == BTN_LEFT {
+                        self.erasing_instant = false;
+                        if self.canvas.end_stroke() {
+                            self.committed_dirty = true;
+                            self.needs_redraw = true;
+                        }
                     }
                 }
                 PointerEventKind::Axis { vertical, .. } => {

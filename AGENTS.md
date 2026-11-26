@@ -11,6 +11,12 @@ It provides:
 
 ## Changelog
 
+### 2026-11-26 — Vector HUD Icons, Instant Whole-Shape Eraser, and Settings Popover
+- Replaced text labels on HUD tool/action buttons (`src/overlay.rs`) with crisp `tiny-skia` vector icons for Pen, Highlighter, Arrow, Line, Rect, Circle, Eraser, Undo, Clear, Settings gear (`⚙`), and Quit (`×`).
+- Added `EraserMode::Instant` (default) and `EraserMode::Pixel` in `src/canvas.rs` with `erase_at` hit-testing for freehand strokes, lines, arrows, rectangles, and circles/ellipses, plus full Undo/Redo support (`HistoryEntry`).
+- Added `src/config.rs` (`~/.config/losa/config.json`) to persist `eraser_mode`, exposed via the HUD Settings popover (`⚙` -> `ERASER: INSTANT` / `ERASER: PIXEL` + `PX -/+`), IPC (`SetEraserMode`/`ToggleEraserMode` in `src/ipc.rs`), and TUI (`e` keybind + tool icons in `src/tui.rs`).
+- Wired Instant Eraser in both `src/overlay.rs` (Wayland) and `src/x11_overlay.rs` (X11).
+
 ### 2026-11-26 — Universal Linux `install.sh`
 - Added `install.sh` supporting Debian/Ubuntu (`apt-get`), Fedora/RHEL (`dnf`/`yum`), Arch/Manjaro (`pacman`), openSUSE (`zypper`), Alpine (`apk`), Void (`xbps-install`), and Gentoo (`emerge`), installing dependencies, Rust via `rustup` if missing, building `--release`, and installing `losa` to `~/.local/bin/losa` (or `/usr/local/bin/losa` with `--system`).
 - Documented `install.sh` in `README.md`.
