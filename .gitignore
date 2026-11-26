@@ -1,2 +1,8 @@
 /target/
 *.rs.bk
+*.log
+*.tmp
+*.swp
+.DS_Store
+.vscode/
+.idea/

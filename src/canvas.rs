@@ -84,6 +84,14 @@ pub struct Point {
     pub y: f32,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct TrailPoint {
+    pub x: f32,
+    pub y: f32,
+    /// 0.0 = oldest (faded), 1.0 = newest (at cursor).
+    pub freshness: f32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Annotation {
     pub tool: Tool,
@@ -445,6 +453,157 @@ fn build_smooth_path(points: &[Point]) -> Option<tiny_skia::Path> {
     let last = points.last().unwrap();
     pb.line_to(last.x, last.y);
     pb.finish()
+}
+
+/// Render a solid colored dot (or eraser ring) on the overlay canvas centered at `(x, y)`
+/// underneath the visible system mouse arrow cursor.
+pub fn render_pointer_indicator(
+    pixmap: &mut PixmapMut<'_>,
+    x: f32,
+    y: f32,
+    color: Rgba,
+    brush_width: f32,
+    tool: Tool,
+    dx: f32,
+    dy: f32,
+) {
+    let cx = x + dx;
+    let cy = y + dy;
+    let r = match tool {
+        Tool::Highlighter => (brush_width * 1.15).clamp(10.0, 20.0),
+        Tool::Eraser => (brush_width * 1.35).clamp(11.0, 22.0),
+        _ => (brush_width * 0.95).clamp(8.5, 18.0),
+    };
+
+    if tool == Tool::Eraser {
+        // Subtle dark outer rim + bright inner ring for eraser
+        if let Some(c) = PathBuilder::from_circle(cx, cy, r) {
+            let mut p = Paint::default();
+            p.anti_alias = true;
+            p.set_color(Color::from_rgba8(20, 20, 24, 170));
+            let s = SkiaStroke {
+                width: 3.0,
+                ..SkiaStroke::default()
+            };
+            pixmap.stroke_path(&c, &p, &s, Transform::identity(), None);
+
+            p.set_color(Color::from_rgba8(255, 255, 255, 220));
+            let s_in = SkiaStroke {
+                width: 1.5,
+                ..SkiaStroke::default()
+            };
+            pixmap.stroke_path(&c, &p, &s_in, Transform::identity(), None);
+        }
+        return;
+    }
+
+    // Subtle dark outer halo for contrast on white windows
+    if let Some(halo) = PathBuilder::from_circle(cx, cy, r + 1.0) {
+        let mut p = Paint::default();
+        p.anti_alias = true;
+        p.set_color(Color::from_rgba8(0, 0, 0, 90));
+        pixmap.fill_path(
+            &halo,
+            &p,
+            tiny_skia::FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+
+    // Solid colored dot underneath the system cursor tip
+    if let Some(dot) = PathBuilder::from_circle(cx, cy, r) {
+        let mut p = Paint::default();
+        p.anti_alias = true;
+        p.set_color(to_skia_color(color, 0.92));
+        pixmap.fill_path(
+            &dot,
+            &p,
+            tiny_skia::FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+}
+
+/// Render a smooth tapered, fading tail behind the moving eraser pointer.
+pub fn render_eraser_trail(pixmap: &mut PixmapMut<'_>, trail: &[TrailPoint], dx: f32, dy: f32) {
+    if trail.len() < 2 {
+        return;
+    }
+    let mut paint = Paint::default();
+    paint.anti_alias = true;
+
+    for win in trail.windows(2) {
+        let a = win[0];
+        let b = win[1];
+        let f = ((a.freshness + b.freshness) * 0.5).clamp(0.0, 1.0);
+        let alpha = (f * f * 175.0) as u8;
+        if alpha < 4 {
+            continue;
+        }
+        let width = 1.5 + f * 6.5;
+        let mut pb = PathBuilder::new();
+        pb.move_to(a.x + dx, a.y + dy);
+        pb.line_to(b.x + dx, b.y + dy);
+        if let Some(path) = pb.finish() {
+            paint.set_color(Color::from_rgba8(255, 255, 255, alpha));
+            let stroke = SkiaStroke {
+                width,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..SkiaStroke::default()
+            };
+            pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+        }
+    }
+}
+
+/// Bounding box covering the pointer dot indicator and any active eraser trail.
+pub fn indicator_bounds(
+    pointer_pos: Option<(f32, f32)>,
+    trail: &[TrailPoint],
+    brush_width: f32,
+    max_w: u32,
+    max_h: u32,
+) -> Option<(i32, i32, i32, i32)> {
+    let mut min_x = f32::MAX;
+    let mut min_y = f32::MAX;
+    let mut max_x = f32::MIN;
+    let mut max_y = f32::MIN;
+    let mut any = false;
+
+    if let Some((px, py)) = pointer_pos {
+        let pad = (brush_width * 1.4).max(26.0);
+        min_x = min_x.min(px - pad);
+        min_y = min_y.min(py - pad);
+        max_x = max_x.max(px + pad);
+        max_y = max_y.max(py + pad);
+        any = true;
+    }
+
+    for tp in trail {
+        let pad = 12.0;
+        min_x = min_x.min(tp.x - pad);
+        min_y = min_y.min(tp.y - pad);
+        max_x = max_x.max(tp.x + pad);
+        max_y = max_y.max(tp.y + pad);
+        any = true;
+    }
+
+    if !any {
+        return None;
+    }
+
+    let x0 = min_x.floor().max(0.0) as i32;
+    let y0 = min_y.floor().max(0.0) as i32;
+    let x1 = max_x.ceil().min(max_w as f32) as i32;
+    let y1 = max_y.ceil().min(max_h as f32) as i32;
+    if x1 > x0 && y1 > y0 {
+        Some((x0, y0, x1 - x0, y1 - y0))
+    } else {
+        None
+    }
 }
 
 /// Render a macOS-style draw pointer dot (centered in a square Pixmap) for the cursor surface.

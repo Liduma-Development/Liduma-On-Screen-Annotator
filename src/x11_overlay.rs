@@ -1,12 +1,12 @@
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::time::{Duration, Instant};
 
 use tiny_skia::PixmapMut;
 use x11rb::connection::Connection;
-use x11rb::protocol::render::{self, ConnectionExt as _, PictType};
-use x11rb::protocol::shape::{self, ConnectionExt as _, SO, SK};
-use x11rb::protocol::xfixes::{self, ConnectionExt as _};
+use x11rb::protocol::shape::{self, SO, SK};
+use x11rb::protocol::xfixes;
 use x11rb::protocol::xproto::{
     self, AtomEnum, ColormapAlloc, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask,
     ImageFormat, PropMode, Rectangle, VisualClass, WindowClass,
@@ -14,13 +14,15 @@ use x11rb::protocol::xproto::{
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 
-use crate::canvas::{render_dot_cursor, rgba_to_bgra_inplace, CanvasState, EraserMode, Tool};
+use crate::canvas::{
+    indicator_bounds, render_eraser_trail, render_pointer_indicator, CanvasState, EraserMode,
+    Tool, TrailPoint,
+};
 use crate::config::{load_config, save_config, LosaConfig};
 use crate::ipc::{bind_listener, socket_path, IpcCommand, IpcResponse, OverlayState};
 use crate::overlay::{draw_hud_into, union_rect, HudAction, HudButton};
-use crate::theme::Theme;
+use crate::theme::{Theme, ThemeMode};
 
-const CURSOR_SIZE: u32 = 48;
 
 struct X11App {
     conn: RustConnection,
@@ -30,9 +32,8 @@ struct X11App {
     width: u32,
     height: u32,
 
-    argb_format_id: Option<u32>,
-    dot_cursor: Option<u32>,
-    cursor_dirty: bool,
+    pointer_pos: Option<(f32, f32)>,
+    eraser_trail: VecDeque<(f32, f32, Instant)>,
 
     passthrough: bool,
     settings_open: bool,
@@ -57,7 +58,7 @@ struct X11App {
     drawing_button: bool,
 }
 
-pub fn run_x11_overlay() -> Result<(), String> {
+pub fn run_x11_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> {
     let (conn, screen_num) =
         RustConnection::connect(None).map_err(|e| format!("Failed to connect to X11: {e}"))?;
 
@@ -79,6 +80,7 @@ pub fn run_x11_overlay() -> Result<(), String> {
         | EventMask::BUTTON_PRESS
         | EventMask::BUTTON_RELEASE
         | EventMask::POINTER_MOTION
+        | EventMask::LEAVE_WINDOW
         | EventMask::KEY_PRESS
         | EventMask::STRUCTURE_NOTIFY;
 
@@ -105,10 +107,9 @@ pub fn run_x11_overlay() -> Result<(), String> {
     // Set window title & _NET_WM_STATE_ABOVE
     let _ = set_wm_hints(&conn, window);
 
-    // Initialize XFixes (for input shape passthrough) and Render (for ARGB dot cursor)
+    // Initialize XFixes (for input shape passthrough)
     let _ = xfixes::query_version(&conn, 4, 0);
     let _ = shape::query_version(&conn);
-    let argb_format_id = query_argb32_pict_format(&conn);
 
     let pixmap = conn.generate_id().map_err(|e| e.to_string())?;
     conn.create_pixmap(32, pixmap, window, width as u16, height as u16)
@@ -122,8 +123,9 @@ pub fn run_x11_overlay() -> Result<(), String> {
     let _ = conn.set_input_focus(xproto::InputFocus::POINTER_ROOT, window, x11rb::CURRENT_TIME);
     let _ = conn.flush();
 
-    let theme = Theme::detect();
     let cfg = load_config();
+    let theme_mode = theme_override.unwrap_or(cfg.theme_mode);
+    let theme = Theme::detect_with_mode(theme_mode);
     let mut canvas = CanvasState::new(theme.accent);
     canvas.eraser_mode = cfg.eraser_mode;
     let ipc_listener = bind_listener().ok();
@@ -135,9 +137,8 @@ pub fn run_x11_overlay() -> Result<(), String> {
         gc,
         width,
         height,
-        argb_format_id,
-        dot_cursor: None,
-        cursor_dirty: true,
+        pointer_pos: None,
+        eraser_trail: VecDeque::new(),
         passthrough: false,
         settings_open: false,
         erasing_instant: false,
@@ -158,7 +159,6 @@ pub fn run_x11_overlay() -> Result<(), String> {
         drawing_button: false,
     };
 
-    app.update_dot_cursor();
     app.draw();
     app.needs_redraw = false;
 
@@ -169,9 +169,17 @@ pub fn run_x11_overlay() -> Result<(), String> {
 
         app.poll_ipc();
 
-        if app.cursor_dirty && !app.passthrough {
-            app.update_dot_cursor();
-            app.cursor_dirty = false;
+        let now = Instant::now();
+        let had_trail = !app.eraser_trail.is_empty();
+        while let Some(&(_, _, t)) = app.eraser_trail.front() {
+            if now.duration_since(t) > Duration::from_millis(180) {
+                app.eraser_trail.pop_front();
+            } else {
+                break;
+            }
+        }
+        if had_trail {
+            app.needs_redraw = true;
         }
 
         if app.needs_redraw && app.last_draw.elapsed() >= Duration::from_millis(12) {
@@ -184,9 +192,6 @@ pub fn run_x11_overlay() -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(4));
     }
 
-    if let Some(c) = app.dot_cursor.take() {
-        let _ = app.conn.free_cursor(c);
-    }
     let _ = app.conn.free_gc(app.gc);
     let _ = app.conn.free_pixmap(app.pixmap);
     let _ = app.conn.destroy_window(app.window);
@@ -245,28 +250,13 @@ fn set_wm_hints(conn: &RustConnection, window: u32) -> Result<(), String> {
     Ok(())
 }
 
-fn query_argb32_pict_format(conn: &RustConnection) -> Option<u32> {
-    let formats = render::query_pict_formats(conn).ok()?.reply().ok()?;
-    for fmt in formats.formats {
-        if fmt.type_ == PictType::DIRECT
-            && fmt.depth == 32
-            && fmt.direct.alpha_mask == 0xff
-            && fmt.direct.red_mask == 0xff
-            && fmt.direct.green_mask == 0xff
-            && fmt.direct.blue_mask == 0xff
-        {
-            return Some(fmt.id);
-        }
-    }
-    None
-}
-
 impl X11App {
     fn state_snapshot(&self) -> OverlayState {
         OverlayState {
             passthrough: self.passthrough,
             tool: self.canvas.tool,
             eraser_mode: self.canvas.eraser_mode,
+            theme_mode: self.theme.mode,
             color: self.canvas.color,
             width: self.canvas.width,
             stroke_count: self.canvas.strokes.len(),
@@ -317,32 +307,54 @@ impl X11App {
             IpcCommand::SetPassthrough(p) => self.set_passthrough(p),
             IpcCommand::SetTool(t) => {
                 self.canvas.tool = t;
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
+                    self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             IpcCommand::SetColor(c) => {
                 self.canvas.color = c;
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
+                    self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             IpcCommand::SetWidth(w) => {
                 self.canvas.width = w.clamp(1.0, 32.0);
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
+                    self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             IpcCommand::SetEraserMode(m) => {
                 self.canvas.eraser_mode = m;
-                save_config(&LosaConfig { eraser_mode: m });
+                save_config(&LosaConfig {
+                    eraser_mode: m,
+                    theme_mode: self.theme.mode,
+                });
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             IpcCommand::ToggleEraserMode => {
                 let m = self.canvas.eraser_mode.toggle();
                 self.canvas.eraser_mode = m;
-                save_config(&LosaConfig { eraser_mode: m });
+                save_config(&LosaConfig {
+                    eraser_mode: m,
+                    theme_mode: self.theme.mode,
+                });
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            IpcCommand::SetThemeMode(tm) => {
+                self.theme = Theme::detect_with_mode(tm);
+                save_config(&LosaConfig {
+                    eraser_mode: self.canvas.eraser_mode,
+                    theme_mode: tm,
+                });
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            IpcCommand::CycleThemeMode => {
+                let tm = self.theme.mode.cycle();
+                self.theme = Theme::detect_with_mode(tm);
+                save_config(&LosaConfig {
+                    eraser_mode: self.canvas.eraser_mode,
+                    theme_mode: tm,
+                });
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
@@ -382,7 +394,6 @@ impl X11App {
                 self.window,
                 x11rb::CURRENT_TIME,
             );
-            self.cursor_dirty = true;
         }
         self.committed_dirty = true;
         self.needs_redraw = true;
@@ -445,65 +456,6 @@ impl X11App {
         }
     }
 
-    fn update_dot_cursor(&mut self) {
-        let Some(fmt_id) = self.argb_format_id else {
-            return;
-        };
-        let mut pixmap = render_dot_cursor(
-            CURSOR_SIZE,
-            self.canvas.color,
-            self.canvas.width,
-            self.canvas.tool,
-        );
-        rgba_to_bgra_inplace(pixmap.data_mut());
-
-        let Ok(pm) = self.conn.generate_id() else { return; };
-        let Ok(gc) = self.conn.generate_id() else { return; };
-        let Ok(pic) = self.conn.generate_id() else { return; };
-        let Ok(cur) = self.conn.generate_id() else { return; };
-
-        if self
-            .conn
-            .create_pixmap(32, pm, self.window, CURSOR_SIZE as u16, CURSOR_SIZE as u16)
-            .is_err()
-        {
-            return;
-        }
-        let _ = self.conn.create_gc(gc, pm, &CreateGCAux::new());
-        let _ = self.conn.put_image(
-            ImageFormat::Z_PIXMAP,
-            pm,
-            gc,
-            CURSOR_SIZE as u16,
-            CURSOR_SIZE as u16,
-            0,
-            0,
-            0,
-            32,
-            pixmap.data(),
-        );
-        let _ = render::create_picture(
-            &self.conn,
-            pic,
-            pm,
-            fmt_id,
-            &render::CreatePictureAux::new(),
-        );
-        let hotspot = (CURSOR_SIZE / 2) as u16;
-        if render::create_cursor(&self.conn, cur, pic, hotspot, hotspot).is_ok() {
-            let _ = self.conn.change_window_attributes(
-                self.window,
-                &xproto::ChangeWindowAttributesAux::new().cursor(cur),
-            );
-            if let Some(old) = self.dot_cursor.replace(cur) {
-                let _ = self.conn.free_cursor(old);
-            }
-        }
-        let _ = render::free_picture(&self.conn, pic);
-        let _ = self.conn.free_gc(gc);
-        let _ = self.conn.free_pixmap(pm);
-    }
-
     fn draw(&mut self) {
         let width = self.width.max(1);
         let height = self.height.max(1);
@@ -548,7 +500,33 @@ impl X11App {
             full_damage = true;
         }
 
-        let curr_active_rect = self.canvas.active_bounds(width, height);
+        let now = Instant::now();
+        let trail_pts: Vec<TrailPoint> = self
+            .eraser_trail
+            .iter()
+            .filter_map(|&(tx, ty, t)| {
+                let age = now.duration_since(t).as_secs_f32();
+                if age <= 0.18 {
+                    Some(TrailPoint {
+                        x: tx,
+                        y: ty,
+                        freshness: (1.0 - age / 0.18).clamp(0.0, 1.0),
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        let pointer_opt = if !self.passthrough {
+            self.pointer_pos
+        } else {
+            None
+        };
+
+        let active_rect = self.canvas.active_bounds(width, height);
+        let ind_rect = indicator_bounds(pointer_opt, &trail_pts, self.canvas.width, width, height);
+        let curr_active_rect = union_rect(active_rect, ind_rect);
 
         if full_damage {
             self.put_bgra_strips(0, 0, width, height, &self.committed_bgra);
@@ -570,8 +548,24 @@ impl X11App {
             }
 
             if let Some(mut patch_pixmap) = PixmapMut::from_bytes(&mut self.patch_rgba, pw_u, ph_u) {
-                self.canvas
-                    .render_active_translated(&mut patch_pixmap, -(px as f32), -(py as f32));
+                let dx = -(px as f32);
+                let dy = -(py as f32);
+                self.canvas.render_active_translated(&mut patch_pixmap, dx, dy);
+                if !trail_pts.is_empty() {
+                    render_eraser_trail(&mut patch_pixmap, &trail_pts, dx, dy);
+                }
+                if let Some((mx, my)) = pointer_opt {
+                    render_pointer_indicator(
+                        &mut patch_pixmap,
+                        mx,
+                        my,
+                        self.canvas.color,
+                        self.canvas.width,
+                        self.canvas.tool,
+                        dx,
+                        dy,
+                    );
+                }
             }
 
             for (src, dst) in self
@@ -685,29 +679,40 @@ impl X11App {
                     }
                     4 if !self.passthrough => {
                         self.canvas.width = (self.canvas.width + 1.0).clamp(1.0, 32.0);
-                        self.cursor_dirty = true;
-                        self.needs_redraw = true;
+                                    self.needs_redraw = true;
                     }
                     5 if !self.passthrough => {
                         self.canvas.width = (self.canvas.width - 1.0).clamp(1.0, 32.0);
-                        self.cursor_dirty = true;
-                        self.needs_redraw = true;
+                                    self.needs_redraw = true;
                     }
                     _ => {}
                 }
             }
+            Event::LeaveNotify(_) => {
+                self.pointer_pos = None;
+                self.eraser_trail.clear();
+                self.needs_redraw = true;
+            }
             Event::MotionNotify(e) => {
-                if !self.passthrough && self.drawing_button {
-                    let (x, y) = (e.event_x as f32, e.event_y as f32);
-                    if self.erasing_instant {
-                        if self.canvas.erase_at(x, y) {
-                            self.committed_dirty = true;
-                            self.needs_redraw = true;
+                let (x, y) = (e.event_x as f32, e.event_y as f32);
+                self.pointer_pos = Some((x, y));
+                if !self.passthrough {
+                    if self.canvas.tool == Tool::Eraser {
+                        self.eraser_trail.push_back((x, y, Instant::now()));
+                        if self.eraser_trail.len() > 20 {
+                            self.eraser_trail.pop_front();
                         }
-                    } else if self.canvas.active.is_some() {
-                        self.canvas.extend_stroke(x, y);
-                        self.needs_redraw = true;
                     }
+                    if self.drawing_button {
+                        if self.erasing_instant {
+                            if self.canvas.erase_at(x, y) {
+                                self.committed_dirty = true;
+                            }
+                        } else if self.canvas.active.is_some() {
+                            self.canvas.extend_stroke(x, y);
+                        }
+                    }
+                    self.needs_redraw = true;
                 }
             }
             Event::ButtonRelease(e) => {
@@ -734,13 +739,11 @@ impl X11App {
                     16 => self.select_tool(Tool::Eraser),               // 7
                     34 | 20 => {
                         self.canvas.width = (self.canvas.width - 1.0).clamp(1.0, 32.0);
-                        self.cursor_dirty = true;
-                        self.needs_redraw = true;
+                                    self.needs_redraw = true;
                     }
                     35 | 21 => {
                         self.canvas.width = (self.canvas.width + 1.0).clamp(1.0, 32.0);
-                        self.cursor_dirty = true;
-                        self.needs_redraw = true;
+                                    self.needs_redraw = true;
                     }
                     30 => {
                         if self.canvas.undo() {
@@ -769,7 +772,6 @@ impl X11App {
 
     fn select_tool(&mut self, tool: Tool) {
         self.canvas.tool = tool;
-        self.cursor_dirty = true;
         self.committed_dirty = true;
         self.needs_redraw = true;
     }
@@ -789,8 +791,7 @@ impl X11App {
             HudAction::SelectColor(idx) => {
                 if let Some(&c) = self.theme.palette.get(idx) {
                     self.canvas.color = c;
-                    self.cursor_dirty = true;
-                    self.committed_dirty = true;
+                            self.committed_dirty = true;
                     self.needs_redraw = true;
                 }
             }
@@ -814,20 +815,31 @@ impl X11App {
             HudAction::ToggleEraserMode => {
                 let m = self.canvas.eraser_mode.toggle();
                 self.canvas.eraser_mode = m;
-                save_config(&LosaConfig { eraser_mode: m });
+                save_config(&LosaConfig {
+                    eraser_mode: m,
+                    theme_mode: self.theme.mode,
+                });
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            HudAction::CycleThemeMode => {
+                let tm = self.theme.mode.cycle();
+                self.theme = Theme::detect_with_mode(tm);
+                save_config(&LosaConfig {
+                    eraser_mode: self.canvas.eraser_mode,
+                    theme_mode: tm,
+                });
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             HudAction::WidthDown => {
                 self.canvas.width = (self.canvas.width - 1.0).clamp(1.0, 32.0);
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
+                    self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             HudAction::WidthUp => {
                 self.canvas.width = (self.canvas.width + 1.0).clamp(1.0, 32.0);
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
+                    self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             HudAction::Quit => self.exit = true,

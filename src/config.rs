@@ -5,17 +5,21 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::canvas::EraserMode;
+use crate::theme::ThemeMode;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LosaConfig {
     #[serde(default)]
     pub eraser_mode: EraserMode,
+    #[serde(default)]
+    pub theme_mode: ThemeMode,
 }
 
 impl Default for LosaConfig {
     fn default() -> Self {
         Self {
             eraser_mode: EraserMode::Instant,
+            theme_mode: ThemeMode::Auto,
         }
     }
 }

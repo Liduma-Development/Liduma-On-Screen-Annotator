@@ -1,6 +1,8 @@
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, Region};
 use smithay_client_toolkit::delegate_compositor;
@@ -16,7 +18,8 @@ use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::registry_handlers;
 use smithay_client_toolkit::seat::keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers};
 use smithay_client_toolkit::seat::pointer::{
-    PointerEvent, PointerEventKind, PointerHandler, BTN_LEFT, BTN_RIGHT,
+    CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec, ThemedPointer,
+    BTN_LEFT, BTN_RIGHT,
 };
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::wlr_layer::{
@@ -31,12 +34,14 @@ use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
 use wayland_client::{Connection, QueueHandle};
 
-use crate::canvas::{render_dot_cursor, rgba_to_bgra_inplace, CanvasState, EraserMode, Tool};
+use crate::canvas::{
+    indicator_bounds, render_eraser_trail, render_pointer_indicator, CanvasState, EraserMode,
+    Tool, TrailPoint,
+};
 use crate::config::{load_config, save_config, LosaConfig};
 use crate::ipc::{bind_listener, socket_path, IpcCommand, IpcResponse, OverlayState};
-use crate::theme::{Rgba, Theme};
+use crate::theme::{Rgba, Theme, ThemeMode};
 
-const CURSOR_SIZE: u32 = 48;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct HudButton {
@@ -56,6 +61,7 @@ pub(crate) enum HudAction {
     Clear,
     ToggleSettings,
     ToggleEraserMode,
+    CycleThemeMode,
     WidthDown,
     WidthUp,
     Quit,
@@ -77,14 +83,12 @@ struct LosaApp {
 
     layer_surface: LayerSurface,
     pool: SlotPool,
-    cursor_pool: SlotPool,
-    cursor_surface: wl_surface::WlSurface,
 
-    pointer: Option<wl_pointer::WlPointer>,
+    pointer: Option<ThemedPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
-    last_pointer_serial: u32,
     pointer_pos: (f32, f32),
     pointer_inside: bool,
+    eraser_trail: VecDeque<(f32, f32, Instant)>,
     modifiers: Modifiers,
 
     width: u32,
@@ -93,7 +97,7 @@ struct LosaApp {
     needs_redraw: bool,
     committed_dirty: bool,
     frame_pending: bool,
-    cursor_dirty: bool,
+    last_draw_time: Instant,
     exit: bool,
 
     committed_rgba: Vec<u8>,
@@ -112,7 +116,7 @@ struct LosaApp {
     ipc_listener: Option<UnixListener>,
 }
 
-pub fn run_overlay() -> Result<(), String> {
+pub fn run_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> {
     let conn = Connection::connect_to_env()
         .map_err(|e| format!("Failed to connect to Wayland display: {e}"))?;
     let (globals, mut event_queue) =
@@ -140,12 +144,10 @@ pub fn run_overlay() -> Result<(), String> {
 
     let pool = SlotPool::new(1920 * 1080 * 4 * 2, &shm)
         .map_err(|e| format!("Failed to create SHM pool: {e}"))?;
-    let cursor_pool = SlotPool::new((CURSOR_SIZE * CURSOR_SIZE * 4 * 2) as usize, &shm)
-        .map_err(|e| format!("Failed to create cursor SHM pool: {e}"))?;
-    let cursor_surface = compositor_state.create_surface(&qh);
 
-    let theme = Theme::detect();
     let cfg = load_config();
+    let theme_mode = theme_override.unwrap_or(cfg.theme_mode);
+    let theme = Theme::detect_with_mode(theme_mode);
     let mut canvas = CanvasState::new(theme.accent);
     canvas.eraser_mode = cfg.eraser_mode;
     let ipc_listener = bind_listener().ok();
@@ -159,13 +161,11 @@ pub fn run_overlay() -> Result<(), String> {
         layer_shell,
         layer_surface,
         pool,
-        cursor_pool,
-        cursor_surface,
         pointer: None,
         keyboard: None,
-        last_pointer_serial: 0,
         pointer_pos: (0.0, 0.0),
         pointer_inside: false,
+        eraser_trail: VecDeque::new(),
         modifiers: Modifiers::default(),
         width: 1920,
         height: 1080,
@@ -173,7 +173,7 @@ pub fn run_overlay() -> Result<(), String> {
         needs_redraw: false,
         committed_dirty: true,
         frame_pending: false,
-        cursor_dirty: true,
+        last_draw_time: Instant::now() - Duration::from_secs(1),
         exit: false,
         committed_rgba: Vec::new(),
         committed_bgra: Vec::new(),
@@ -196,14 +196,26 @@ pub fn run_overlay() -> Result<(), String> {
 
         app.poll_ipc(&qh);
 
+        let now = Instant::now();
+        let had_trail = !app.eraser_trail.is_empty();
+        while let Some(&(_, _, t)) = app.eraser_trail.front() {
+            if now.duration_since(t) > Duration::from_millis(180) {
+                app.eraser_trail.pop_front();
+            } else {
+                break;
+            }
+        }
+        if had_trail {
+            app.needs_redraw = true;
+        }
+
+        if app.frame_pending && app.last_draw_time.elapsed() >= Duration::from_millis(40) {
+            app.frame_pending = false;
+        }
+
         if app.configured && app.needs_redraw && !app.frame_pending {
             app.draw(&qh);
             app.needs_redraw = false;
-        }
-
-        if app.cursor_dirty && app.pointer_inside && !app.passthrough {
-            app.update_dot_cursor(&qh);
-            app.cursor_dirty = false;
         }
 
         let _ = conn.flush();
@@ -286,6 +298,7 @@ impl LosaApp {
             passthrough: self.passthrough,
             tool: self.canvas.tool,
             eraser_mode: self.canvas.eraser_mode,
+            theme_mode: self.theme.mode,
             color: self.canvas.color,
             width: self.canvas.width,
             stroke_count: self.canvas.strokes.len(),
@@ -340,32 +353,54 @@ impl LosaApp {
             }
             IpcCommand::SetTool(t) => {
                 self.canvas.tool = t;
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
+                    self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             IpcCommand::SetColor(c) => {
                 self.canvas.color = c;
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
+                    self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             IpcCommand::SetWidth(w) => {
                 self.canvas.width = w.clamp(1.0, 32.0);
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
+                    self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             IpcCommand::SetEraserMode(m) => {
                 self.canvas.eraser_mode = m;
-                save_config(&LosaConfig { eraser_mode: m });
+                save_config(&LosaConfig {
+                    eraser_mode: m,
+                    theme_mode: self.theme.mode,
+                });
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             IpcCommand::ToggleEraserMode => {
                 let m = self.canvas.eraser_mode.toggle();
                 self.canvas.eraser_mode = m;
-                save_config(&LosaConfig { eraser_mode: m });
+                save_config(&LosaConfig {
+                    eraser_mode: m,
+                    theme_mode: self.theme.mode,
+                });
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            IpcCommand::SetThemeMode(tm) => {
+                self.theme = Theme::detect_with_mode(tm);
+                save_config(&LosaConfig {
+                    eraser_mode: self.canvas.eraser_mode,
+                    theme_mode: tm,
+                });
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            IpcCommand::CycleThemeMode => {
+                let tm = self.theme.mode.cycle();
+                self.theme = Theme::detect_with_mode(tm);
+                save_config(&LosaConfig {
+                    eraser_mode: self.canvas.eraser_mode,
+                    theme_mode: tm,
+                });
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
@@ -406,7 +441,6 @@ impl LosaApp {
         } else {
             self.layer_surface
                 .set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
-            self.cursor_dirty = true;
         }
         self.layer_surface.commit();
         self.committed_dirty = true;
@@ -429,40 +463,10 @@ impl LosaApp {
         }
     }
 
-    fn update_dot_cursor(&mut self, _qh: &QueueHandle<Self>) {
-        let Some(pointer) = &self.pointer else {
-            return;
-        };
-        let stride = (CURSOR_SIZE * 4) as i32;
-        let Ok((buffer, canvas)) = self.cursor_pool.create_buffer(
-            CURSOR_SIZE as i32,
-            CURSOR_SIZE as i32,
-            stride,
-            wl_shm::Format::Argb8888,
-        ) else {
-            return;
-        };
-
-        let mut pixmap = render_dot_cursor(
-            CURSOR_SIZE,
-            self.canvas.color,
-            self.canvas.width,
-            self.canvas.tool,
-        );
-        rgba_to_bgra_inplace(pixmap.data_mut());
-        canvas[..pixmap.data().len()].copy_from_slice(pixmap.data());
-
-        let hotspot = (CURSOR_SIZE / 2) as i32;
-        self.cursor_surface.attach(Some(buffer.wl_buffer()), 0, 0);
-        self.cursor_surface
-            .damage_buffer(0, 0, CURSOR_SIZE as i32, CURSOR_SIZE as i32);
-        self.cursor_surface.commit();
-        pointer.set_cursor(
-            self.last_pointer_serial,
-            Some(&self.cursor_surface),
-            hotspot,
-            hotspot,
-        );
+    fn update_system_cursor(&self, conn: &Connection) {
+        if let Some(pointer) = &self.pointer {
+            let _ = pointer.set_cursor(conn, CursorIcon::Default);
+        }
     }
 
     fn draw(&mut self, qh: &QueueHandle<Self>) {
@@ -513,7 +517,33 @@ impl LosaApp {
             full_damage = true;
         }
 
-        let curr_active_rect = self.canvas.active_bounds(width, height);
+        let now = Instant::now();
+        let trail_pts: Vec<TrailPoint> = self
+            .eraser_trail
+            .iter()
+            .filter_map(|&(tx, ty, t)| {
+                let age = now.duration_since(t).as_secs_f32();
+                if age <= 0.18 {
+                    Some(TrailPoint {
+                        x: tx,
+                        y: ty,
+                        freshness: (1.0 - age / 0.18).clamp(0.0, 1.0),
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        let pointer_opt = if !self.passthrough && self.pointer_inside {
+            Some(self.pointer_pos)
+        } else {
+            None
+        };
+
+        let active_rect = self.canvas.active_bounds(width, height);
+        let ind_rect = indicator_bounds(pointer_opt, &trail_pts, self.canvas.width, width, height);
+        let curr_active_rect = union_rect(active_rect, ind_rect);
 
         let Ok((buffer, buf_slice)) = self.pool.create_buffer(
             width as i32,
@@ -527,7 +557,7 @@ impl LosaApp {
         // Fast SIMD memcpy of pre-swizzled committed layer
         buf_slice[..needed].copy_from_slice(&self.committed_bgra);
 
-        // If an active stroke is in progress, rasterize & swizzle ONLY its bounding patch
+        // If an active stroke, pointer dot, or eraser trail is visible, rasterize & swizzle ONLY its bounding patch
         if let Some((px, py, pw, ph)) = curr_active_rect {
             let pw_u = pw as u32;
             let ph_u = ph as u32;
@@ -545,8 +575,24 @@ impl LosaApp {
             }
 
             if let Some(mut patch_pixmap) = PixmapMut::from_bytes(&mut self.patch_rgba, pw_u, ph_u) {
-                self.canvas
-                    .render_active_translated(&mut patch_pixmap, -(px as f32), -(py as f32));
+                let dx = -(px as f32);
+                let dy = -(py as f32);
+                self.canvas.render_active_translated(&mut patch_pixmap, dx, dy);
+                if !trail_pts.is_empty() {
+                    render_eraser_trail(&mut patch_pixmap, &trail_pts, dx, dy);
+                }
+                if let Some((mx, my)) = pointer_opt {
+                    render_pointer_indicator(
+                        &mut patch_pixmap,
+                        mx,
+                        my,
+                        self.canvas.color,
+                        self.canvas.width,
+                        self.canvas.tool,
+                        dx,
+                        dy,
+                    );
+                }
             }
 
             for row in 0..ph as usize {
@@ -579,6 +625,7 @@ impl LosaApp {
         surface.damage_buffer(dmg_x, dmg_y, dmg_w, dmg_h);
         surface.frame(qh, surface.clone());
         self.frame_pending = true;
+        self.last_draw_time = Instant::now();
         surface.commit();
 
         if self.passthrough {
@@ -599,15 +646,13 @@ impl LosaApp {
             HudAction::ToggleMode => self.set_passthrough(!self.passthrough, qh),
             HudAction::SelectTool(t) => {
                 self.canvas.tool = t;
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
+                    self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             HudAction::SelectColor(idx) => {
                 if let Some(&c) = self.theme.palette.get(idx) {
                     self.canvas.color = c;
-                    self.cursor_dirty = true;
-                    self.committed_dirty = true;
+                            self.committed_dirty = true;
                     self.needs_redraw = true;
                 }
             }
@@ -631,20 +676,31 @@ impl LosaApp {
             HudAction::ToggleEraserMode => {
                 let m = self.canvas.eraser_mode.toggle();
                 self.canvas.eraser_mode = m;
-                save_config(&LosaConfig { eraser_mode: m });
+                save_config(&LosaConfig {
+                    eraser_mode: m,
+                    theme_mode: self.theme.mode,
+                });
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            HudAction::CycleThemeMode => {
+                let tm = self.theme.mode.cycle();
+                self.theme = Theme::detect_with_mode(tm);
+                save_config(&LosaConfig {
+                    eraser_mode: self.canvas.eraser_mode,
+                    theme_mode: tm,
+                });
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             HudAction::WidthDown => {
                 self.canvas.width = (self.canvas.width - 1.0).clamp(1.0, 32.0);
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
+                    self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             HudAction::WidthUp => {
                 self.canvas.width = (self.canvas.width + 1.0).clamp(1.0, 32.0);
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
+                    self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             HudAction::Quit => self.exit = true,
@@ -719,12 +775,12 @@ pub(crate) fn draw_hud_into(
     let mode_bg = if passthrough { theme.surface } else { theme.accent };
     let mode_fg = if passthrough { theme.text_muted } else { [255, 255, 255, 255] };
     fill_rounded_rect(pixmap, cx, cy, mode_w, bh, 7.0, mode_bg);
-    draw_tiny_text(
+    draw_hud_text(
         pixmap,
         if passthrough { "PASS" } else { "DRAW" },
-        cx + 10.0,
-        cy + 9.0,
-        1.6,
+        cx + 8.0,
+        cy + 7.0,
+        12.0,
         mode_fg,
     );
     hud_buttons.push(HudButton {
@@ -820,7 +876,7 @@ pub(crate) fn draw_hud_into(
 
     // Settings popover bar below pill
     if settings_open {
-        let sp_w = 340.0_f32;
+        let sp_w = 486.0_f32;
         let sp_h = 36.0_f32;
         let sp_x = pill_x + (pill_w - sp_w) * 0.5;
         let sp_y = pill_y + pill_h + 6.0;
@@ -832,14 +888,14 @@ pub(crate) fn draw_hud_into(
         let mut sx = sp_x + 10.0;
 
         // Eraser mode toggle
-        let em_w = 184.0;
+        let em_w = 176.0;
         fill_rounded_rect(pixmap, sx, scy, em_w, sbh, 6.0, theme.surface);
         stroke_rounded_rect(pixmap, sx, scy, em_w, sbh, 6.0, 1.0, theme.accent);
         let em_label = match eraser_mode {
             EraserMode::Instant => "ERASER: INSTANT",
             EraserMode::Pixel => "ERASER: PIXEL",
         };
-        draw_tiny_text(pixmap, em_label, sx + 10.0, scy + 9.0, 1.5, theme.accent);
+        draw_hud_text(pixmap, em_label, sx + 10.0, scy + 7.0, 12.0, theme.accent);
         hud_buttons.push(HudButton {
             x: sx,
             y: scy,
@@ -847,14 +903,29 @@ pub(crate) fn draw_hud_into(
             h: sbh,
             action: HudAction::ToggleEraserMode,
         });
-        sx += em_w + 10.0;
+        sx += em_w + 8.0;
+
+        // Theme mode toggle (AUTO / DARK / LIGHT)
+        let tm_w = 136.0;
+        fill_rounded_rect(pixmap, sx, scy, tm_w, sbh, 6.0, theme.surface);
+        stroke_rounded_rect(pixmap, sx, scy, tm_w, sbh, 6.0, 1.0, theme.border);
+        let tm_label = format!("THEME: {}", theme.mode.upper_label());
+        draw_hud_text(pixmap, &tm_label, sx + 10.0, scy + 7.0, 12.0, theme.text);
+        hud_buttons.push(HudButton {
+            x: sx,
+            y: scy,
+            w: tm_w,
+            h: sbh,
+            action: HudAction::CycleThemeMode,
+        });
+        sx += tm_w + 10.0;
 
         // Width controls: [-] <num> [+]
-        draw_tiny_text(pixmap, "PX", sx, scy + 9.0, 1.4, theme.text_muted);
+        draw_hud_text(pixmap, "PX", sx, scy + 7.5, 11.0, theme.text_muted);
         sx += 18.0;
 
         fill_rounded_rect(pixmap, sx, scy, 24.0, sbh, 6.0, theme.surface);
-        draw_tiny_text(pixmap, "-", sx + 9.0, scy + 9.0, 1.6, theme.text);
+        draw_hud_text(pixmap, "-", sx + 9.0, scy + 6.0, 14.0, theme.text);
         hud_buttons.push(HudButton {
             x: sx,
             y: scy,
@@ -865,11 +936,11 @@ pub(crate) fn draw_hud_into(
         sx += 28.0;
 
         let w_str = format!("{:.0}", brush_width);
-        draw_tiny_text(pixmap, &w_str, sx + 4.0, scy + 9.0, 1.5, theme.text);
+        draw_hud_text(pixmap, &w_str, sx + 4.0, scy + 7.0, 12.0, theme.text);
         sx += 26.0;
 
         fill_rounded_rect(pixmap, sx, scy, 24.0, sbh, 6.0, theme.surface);
-        draw_tiny_text(pixmap, "+", sx + 9.0, scy + 9.0, 1.6, theme.text);
+        draw_hud_text(pixmap, "+", sx + 7.5, scy + 6.0, 14.0, theme.text);
         hud_buttons.push(HudButton {
             x: sx,
             y: scy,
@@ -1116,7 +1187,100 @@ fn stroke_circle(pixmap: &mut PixmapMut<'_>, cx: f32, cy: f32, r: f32, width: f3
     }
 }
 
-/// Minimal crisp 3x5 bitmap font renderer for HUD labels (zero external font files).
+fn load_hud_font() -> Option<&'static fontdue::Font> {
+    static FONT: OnceLock<Option<fontdue::Font>> = OnceLock::new();
+    FONT.get_or_init(|| {
+        let mut candidates = Vec::new();
+        if let Ok(out) = std::process::Command::new("fc-match")
+            .args(["-f", "%{file}", "sans:weight=bold"])
+            .output()
+        {
+            if out.status.success() {
+                let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !p.is_empty() {
+                    candidates.push(p);
+                }
+            }
+        }
+        candidates.extend([
+            "/usr/share/fonts/google-noto/NotoSans-Bold.ttf".to_string(),
+            "/usr/share/fonts/noto/NotoSans-Bold.ttf".to_string(),
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf".to_string(),
+            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf".to_string(),
+            "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf".to_string(),
+        ]);
+
+        for path in candidates {
+            if let Ok(bytes) = std::fs::read(&path) {
+                if let Ok(font) =
+                    fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default())
+                {
+                    return Some(font);
+                }
+            }
+        }
+        None
+    })
+    .as_ref()
+}
+
+/// Smooth anti-aliased TrueType HUD text renderer (with 3x5 fallback if no system font exists).
+pub(crate) fn draw_hud_text(
+    pixmap: &mut PixmapMut<'_>,
+    text: &str,
+    x: f32,
+    y: f32,
+    px_size: f32,
+    rgba: Rgba,
+) {
+    let Some(font) = load_hud_font() else {
+        draw_tiny_text(pixmap, text, x, y + 2.0, (px_size / 7.5).max(1.2), rgba);
+        return;
+    };
+
+    let pw = pixmap.width() as i32;
+    let ph = pixmap.height() as i32;
+    let data = pixmap.data_mut();
+    let baseline = y + px_size * 0.85;
+    let mut pen_x = x;
+
+    for ch in text.chars() {
+        let (metrics, bitmap) = font.rasterize(ch, px_size);
+        let gx = pen_x.round() as i32 + metrics.xmin;
+        let gy = baseline.round() as i32 - metrics.height as i32 - metrics.ymin;
+
+        for row in 0..metrics.height {
+            let py = gy + row as i32;
+            if py < 0 || py >= ph {
+                continue;
+            }
+            for col in 0..metrics.width {
+                let px = gx + col as i32;
+                if px < 0 || px >= pw {
+                    continue;
+                }
+                let cov = bitmap[row * metrics.width + col];
+                if cov == 0 {
+                    continue;
+                }
+                let src_a = (cov as u32 * rgba[3] as u32) / 255;
+                if src_a == 0 {
+                    continue;
+                }
+                let inv_a = 255 - src_a;
+                let idx = ((py * pw + px) * 4) as usize;
+                // Premultiplied RGBA over-blend
+                data[idx] = (((rgba[0] as u32 * src_a) / 255) + ((data[idx] as u32 * inv_a) / 255)).min(255) as u8;
+                data[idx + 1] = (((rgba[1] as u32 * src_a) / 255) + ((data[idx + 1] as u32 * inv_a) / 255)).min(255) as u8;
+                data[idx + 2] = (((rgba[2] as u32 * src_a) / 255) + ((data[idx + 2] as u32 * inv_a) / 255)).min(255) as u8;
+                data[idx + 3] = (src_a + ((data[idx + 3] as u32 * inv_a) / 255)).min(255) as u8;
+            }
+        }
+        pen_x += metrics.advance_width;
+    }
+}
+
+/// Minimal crisp 3x5 bitmap font fallback for HUD labels.
 fn draw_tiny_text(
     pixmap: &mut PixmapMut<'_>,
     text: &str,
@@ -1266,6 +1430,7 @@ impl LayerShellHandler for LosaApp {
             self.height = configure.new_size.1;
         }
         self.configured = true;
+        self.update_input_region();
         self.committed_dirty = true;
         self.needs_redraw = true;
         self.draw(qh);
@@ -1288,7 +1453,14 @@ impl SeatHandler for LosaApp {
         capability: Capability,
     ) {
         if capability == Capability::Pointer && self.pointer.is_none() {
-            if let Ok(p) = self.seat_state.get_pointer(qh, &seat) {
+            let surface = self.compositor_state.create_surface(qh);
+            if let Ok(p) = self.seat_state.get_pointer_with_theme(
+                qh,
+                &seat,
+                self.shm.wl_shm(),
+                surface,
+                ThemeSpec::System,
+            ) {
                 self.pointer = Some(p);
             }
         }
@@ -1308,7 +1480,7 @@ impl SeatHandler for LosaApp {
     ) {
         if capability == Capability::Pointer {
             if let Some(p) = self.pointer.take() {
-                p.release();
+                p.pointer().release();
             }
         }
         if capability == Capability::Keyboard {
@@ -1324,7 +1496,7 @@ impl SeatHandler for LosaApp {
 impl PointerHandler for LosaApp {
     fn pointer_frame(
         &mut self,
-        _conn: &Connection,
+        conn: &Connection,
         qh: &QueueHandle<Self>,
         _pointer: &wl_pointer::WlPointer,
         events: &[PointerEvent],
@@ -1337,36 +1509,43 @@ impl PointerHandler for LosaApp {
             self.pointer_pos = (x, y);
 
             match event.kind {
-                PointerEventKind::Enter { serial } => {
-                    self.last_pointer_serial = serial;
+                PointerEventKind::Enter { .. } => {
                     self.pointer_inside = true;
+                    self.update_system_cursor(conn);
                     if !self.passthrough {
-                        self.update_dot_cursor(qh);
-                        self.cursor_dirty = false;
+                        self.needs_redraw = true;
                     }
                 }
                 PointerEventKind::Leave { .. } => {
                     self.pointer_inside = false;
                     self.erasing_instant = false;
+                    self.eraser_trail.clear();
                     if self.canvas.end_stroke() {
                         self.committed_dirty = true;
-                        self.needs_redraw = true;
                     }
+                    self.needs_redraw = true;
                 }
                 PointerEventKind::Motion { .. } => {
+                    self.pointer_inside = true;
                     if !self.passthrough {
+                        if self.canvas.tool == Tool::Eraser {
+                            self.eraser_trail.push_back((x, y, Instant::now()));
+                            if self.eraser_trail.len() > 20 {
+                                self.eraser_trail.pop_front();
+                            }
+                        }
                         if self.erasing_instant {
                             if self.canvas.erase_at(x, y) {
                                 self.committed_dirty = true;
-                                self.needs_redraw = true;
                             }
                         } else if self.canvas.active.is_some() {
                             self.canvas.extend_stroke(x, y);
-                            self.needs_redraw = true;
                         }
+                        self.needs_redraw = true;
                     }
                 }
                 PointerEventKind::Press { button, .. } => {
+                    self.pointer_inside = true;
                     if button == BTN_LEFT {
                         if self.handle_hud_click(x, y, qh) {
                             continue;
@@ -1405,8 +1584,7 @@ impl PointerHandler for LosaApp {
                     if !self.passthrough && vertical.discrete != 0 {
                         let delta = if vertical.discrete < 0 { 1.0 } else { -1.0 };
                         self.canvas.width = (self.canvas.width + delta).clamp(1.0, 32.0);
-                        self.cursor_dirty = true;
-                        self.needs_redraw = true;
+                                    self.needs_redraw = true;
                     }
                 }
             }
@@ -1450,55 +1628,46 @@ impl KeyboardHandler for LosaApp {
             Keysym::q => self.exit = true,
             Keysym::_1 => {
                 self.canvas.tool = Tool::Pen;
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
+                    self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::_2 => {
                 self.canvas.tool = Tool::Highlighter;
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
+                    self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::_3 => {
                 self.canvas.tool = Tool::Arrow;
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
+                    self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::_4 => {
                 self.canvas.tool = Tool::Line;
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
+                    self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::_5 => {
                 self.canvas.tool = Tool::Rect;
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
+                    self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::_6 => {
                 self.canvas.tool = Tool::Circle;
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
+                    self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::_7 => {
                 self.canvas.tool = Tool::Eraser;
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
+                    self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             Keysym::bracketleft | Keysym::minus => {
                 self.canvas.width = (self.canvas.width - 1.0).clamp(1.0, 32.0);
-                self.cursor_dirty = true;
-                self.needs_redraw = true;
+                    self.needs_redraw = true;
             }
             Keysym::bracketright | Keysym::equal | Keysym::plus => {
                 self.canvas.width = (self.canvas.width + 1.0).clamp(1.0, 32.0);
-                self.cursor_dirty = true;
-                self.needs_redraw = true;
+                    self.needs_redraw = true;
             }
             Keysym::z if self.modifiers.ctrl => {
                 if self.canvas.undo() {

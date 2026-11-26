@@ -2,12 +2,49 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
 /// RGBA color with 0..=255 components.
 pub type Rgba = [u8; 4];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ThemeMode {
+    #[default]
+    Auto,
+    Dark,
+    Light,
+}
+
+impl ThemeMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeMode::Auto => "Auto",
+            ThemeMode::Dark => "Dark",
+            ThemeMode::Light => "Light",
+        }
+    }
+
+    pub fn upper_label(self) -> &'static str {
+        match self {
+            ThemeMode::Auto => "AUTO",
+            ThemeMode::Dark => "DARK",
+            ThemeMode::Light => "LIGHT",
+        }
+    }
+
+    pub fn cycle(self) -> Self {
+        match self {
+            ThemeMode::Auto => ThemeMode::Dark,
+            ThemeMode::Dark => ThemeMode::Light,
+            ThemeMode::Light => ThemeMode::Auto,
+        }
+    }
+}
 
 /// System-derived theme for Losa (overlay HUD + TUI).
 #[derive(Debug, Clone)]
 pub struct Theme {
+    pub mode: ThemeMode,
     pub accent: Rgba,
     pub accent_soft: Rgba,
     pub bg: Rgba,
@@ -22,8 +59,13 @@ pub struct Theme {
 impl Theme {
     /// Detect the system theme (KDE kdeglobals first, then env override, then orange fallback).
     pub fn detect() -> Self {
+        Self::detect_with_mode(ThemeMode::Auto)
+    }
+
+    /// Detect system accent color and apply the requested Light/Dark/Auto mode.
+    pub fn detect_with_mode(mode: ThemeMode) -> Self {
         let mut accent = [233, 100, 58, 255]; // KDE Breeze orange fallback (#E9643A)
-        let mut is_dark = true;
+        let mut system_dark = true;
 
         if let Some(kde_path) = kdeglobals_path() {
             if let Ok(content) = fs::read_to_string(kde_path) {
@@ -31,7 +73,7 @@ impl Theme {
                     accent = [rgb[0], rgb[1], rgb[2], 255];
                 }
                 if let Some(dark) = parse_kde_is_dark(&content) {
-                    is_dark = dark;
+                    system_dark = dark;
                 }
             }
         }
@@ -41,6 +83,12 @@ impl Theme {
                 accent = rgba;
             }
         }
+
+        let is_dark = match mode {
+            ThemeMode::Auto => system_dark,
+            ThemeMode::Dark => true,
+            ThemeMode::Light => false,
+        };
 
         let accent_soft = [accent[0], accent[1], accent[2], 64];
 
@@ -74,6 +122,7 @@ impl Theme {
         ];
 
         Self {
+            mode,
             accent,
             accent_soft,
             bg,

@@ -21,7 +21,7 @@ use ratatui::{Frame, Terminal};
 use crate::canvas::{Annotation, CanvasState, EraserMode, Tool};
 use crate::config::{load_config, save_config, LosaConfig};
 use crate::ipc::{send_command, IpcCommand, OverlayState};
-use crate::theme::{Rgba, Theme};
+use crate::theme::{Rgba, Theme, ThemeMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TuiTab {
@@ -140,12 +140,33 @@ impl TuiApp {
                 IpcCommand::SetWidth(w) => self.local_canvas.width = w.clamp(1.0, 32.0),
                 IpcCommand::SetEraserMode(m) => {
                     self.local_canvas.eraser_mode = m;
-                    save_config(&LosaConfig { eraser_mode: m });
+                    save_config(&LosaConfig {
+                        eraser_mode: m,
+                        theme_mode: self.theme.mode,
+                    });
                 }
                 IpcCommand::ToggleEraserMode => {
                     let m = self.local_canvas.eraser_mode.toggle();
                     self.local_canvas.eraser_mode = m;
-                    save_config(&LosaConfig { eraser_mode: m });
+                    save_config(&LosaConfig {
+                        eraser_mode: m,
+                        theme_mode: self.theme.mode,
+                    });
+                }
+                IpcCommand::SetThemeMode(tm) => {
+                    self.theme = Theme::detect_with_mode(tm);
+                    save_config(&LosaConfig {
+                        eraser_mode: self.local_canvas.eraser_mode,
+                        theme_mode: tm,
+                    });
+                }
+                IpcCommand::CycleThemeMode => {
+                    let tm = self.theme.mode.cycle();
+                    self.theme = Theme::detect_with_mode(tm);
+                    save_config(&LosaConfig {
+                        eraser_mode: self.local_canvas.eraser_mode,
+                        theme_mode: tm,
+                    });
                 }
                 IpcCommand::Undo => {
                     self.local_canvas.undo();
@@ -188,7 +209,7 @@ impl TuiApp {
     }
 }
 
-pub fn run_tui() -> Result<(), String> {
+pub fn run_tui(theme_override: Option<ThemeMode>) -> Result<(), String> {
     enable_raw_mode().map_err(|e| format!("Terminal raw mode failed: {e}"))?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)
@@ -197,7 +218,8 @@ pub fn run_tui() -> Result<(), String> {
     let mut terminal =
         Terminal::new(backend).map_err(|e| format!("Ratatui terminal init failed: {e}"))?;
 
-    let theme = Theme::detect();
+    let cfg = load_config();
+    let theme = Theme::detect_with_mode(theme_override.unwrap_or(cfg.theme_mode));
     let mut app = TuiApp::new(theme);
     let mut canvas_area = Rect::default();
 
@@ -248,6 +270,12 @@ pub fn run_tui() -> Result<(), String> {
                         KeyCode::Char('e') => {
                             app.send_or_local(IpcCommand::ToggleEraserMode);
                             app.status_msg = format!("Eraser mode: {}", app.active_eraser_mode().label());
+                        }
+                        KeyCode::Char('t') => {
+                            let next = app.theme.mode.cycle();
+                            app.theme = Theme::detect_with_mode(next);
+                            app.send_or_local(IpcCommand::SetThemeMode(next));
+                            app.status_msg = format!("Theme: {}", app.theme.mode.label());
                         }
                         KeyCode::Char('x') if app.overlay_connected => {
                             let _ = send_command(&IpcCommand::Quit);
@@ -322,6 +350,13 @@ pub fn run_tui() -> Result<(), String> {
 
 fn draw_ui(f: &mut Frame, app: &TuiApp) -> Rect {
     let accent = app.accent_color();
+    let base_style = if app.theme.is_dark {
+        Style::default().bg(Color::Rgb(20, 21, 26)).fg(Color::Rgb(240, 240, 245))
+    } else {
+        Style::default().bg(Color::Rgb(245, 245, 248)).fg(Color::Rgb(24, 24, 28))
+    };
+    f.render_widget(Block::default().style(base_style), f.area());
+
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -352,7 +387,10 @@ fn draw_ui(f: &mut Frame, app: &TuiApp) -> Rect {
             Style::default().bg(accent).fg(Color::Black).add_modifier(Modifier::BOLD),
         ),
         Span::raw(" Liduma On Screen Annotator  │  Theme: "),
-        Span::styled(app.theme.accent_hex(), Style::default().fg(accent).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            format!("{} ({})", app.theme.accent_hex(), app.theme.mode.label()),
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
+        ),
         Span::raw("  │  View: "),
         Span::styled(
             if app.tab == TuiTab::Remote {
@@ -533,7 +571,9 @@ fn draw_ui(f: &mut Frame, app: &TuiApp) -> Rect {
         Span::styled("u/r/c", Style::default().fg(accent).add_modifier(Modifier::BOLD)),
         Span::raw(": Undo/Redo/Clr  "),
         Span::styled("e", Style::default().fg(accent).add_modifier(Modifier::BOLD)),
-        Span::raw(": EraserMode  "),
+        Span::raw(": Eraser  "),
+        Span::styled("t", Style::default().fg(accent).add_modifier(Modifier::BOLD)),
+        Span::raw(": Theme  "),
         Span::styled("s/x", Style::default().fg(accent).add_modifier(Modifier::BOLD)),
         Span::raw(": Start/Stop  "),
         Span::styled("q", Style::default().fg(accent).add_modifier(Modifier::BOLD)),

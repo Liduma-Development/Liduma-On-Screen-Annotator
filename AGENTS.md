@@ -11,6 +11,17 @@ It provides:
 
 ## Changelog
 
+### 2026-11-27 — Mouse/Terminal Input Fix, Light/Dark Theme Mode, and Transparent Logo
+- Fixed Wayland overlay input/rendering stalls (`src/overlay.rs`): added a 40ms timeout guard on `frame_pending` so redraws never deadlock if a compositor frame callback is delayed, ensured `pointer_inside` is updated on `Motion` and `Press` (so mouse drawing works immediately even when launched over a terminal), and explicitly called `update_input_region` on `configure`.
+- Added `ThemeMode` (`Auto`, `Dark`, `Light`) in `src/theme.rs`, persisted in `src/config.rs`, exposed via `--dark` / `--light` CLI flags (`src/main.rs`), `SetThemeMode`/`CycleThemeMode` IPC (`src/ipc.rs`), the HUD Settings popover (`THEME: AUTO/DARK/LIGHT`), and TUI (`t` keybind + Light/Dark terminal styling in `src/tui.rs`).
+- Added a transparent, Light/Dark-compatible Losa logo (`assets/losa-logo.svg` and `assets/losa-logo.png`) and embedded it in `README.md`.
+
+### 2026-11-26 — Under-Cursor Dot Indicator, Fading Eraser Trail, and TrueType HUD Font
+- Kept the system mouse arrow cursor visible on top (`ThemedPointer` / `CursorIcon::Default` on Wayland, default root cursor on X11) and rendered the solid colored dot (or eraser ring) centered underneath the cursor tip (`render_pointer_indicator` in `src/canvas.rs`).
+- Added a tapered, fading tail behind the moving eraser pointer (`render_eraser_trail` in `src/canvas.rs`) that automatically fades out within 180ms when stationary.
+- Replaced the 3x5 bitmap HUD text with anti-aliased TrueType rendering via `fontdue` (`draw_hud_text` in `src/overlay.rs`, loading system Noto Sans / DejaVu Sans with `fc-match` and keeping the 3x5 font as fallback).
+- Expanded `.gitignore` for logs, temp files, swap files, and editor directories.
+
 ### 2026-11-26 — Vector HUD Icons, Instant Whole-Shape Eraser, and Settings Popover
 - Replaced text labels on HUD tool/action buttons (`src/overlay.rs`) with crisp `tiny-skia` vector icons for Pen, Highlighter, Arrow, Line, Rect, Circle, Eraser, Undo, Clear, Settings gear (`⚙`), and Quit (`×`).
 - Added `EraserMode::Instant` (default) and `EraserMode::Pixel` in `src/canvas.rs` with `erase_at` hit-testing for freehand strokes, lines, arrows, rectangles, and circles/ellipses, plus full Undo/Redo support (`HistoryEntry`).

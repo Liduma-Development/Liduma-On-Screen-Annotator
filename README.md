@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/losa-logo.png" alt="Losa Logo" width="128" />
+</p>
+
 # Losa — Liduma On Screen Annotator
 
 **Losa** is a fast, lightweight, Linux-first on-screen annotator written in **Rust**. It lets you draw directly over your desktop using a native Wayland layer-shell overlay, features a **macOS-style dot draw pointer** that tracks your cursor hotspot, automatically adopts your **system theme accent color** (e.g., KDE Plasma `kdeglobals` orange), and includes a **TUI** (`ratatui`) for remote control, live desktop preview, and terminal scratchpad drawing.
@@ -67,6 +71,8 @@ install -Dm755 ./target/release/losa ~/.local/bin/losa
 losa             # Auto-detect Wayland or X11
 losa --x11       # Force X11 backend
 losa --wayland   # Force Wayland backend
+losa --dark      # Force Dark UI theme
+losa --light     # Force Light UI theme
 ```
 
 ### Launch TUI Controller & Scratchpad

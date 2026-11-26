@@ -36,6 +36,14 @@ struct Cli {
     #[arg(long)]
     wayland: bool,
 
+    /// Force Dark UI theme for HUD and TUI
+    #[arg(long)]
+    dark: bool,
+
+    /// Force Light UI theme for HUD and TUI
+    #[arg(long)]
+    light: bool,
+
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -61,9 +69,17 @@ enum Commands {
 fn main() {
     let cli = Cli::parse();
 
+    let theme_override = if cli.dark {
+        Some(theme::ThemeMode::Dark)
+    } else if cli.light {
+        Some(theme::ThemeMode::Light)
+    } else {
+        None
+    };
+
     let result = match cli.command {
-        None => run_selected_overlay(&cli),
-        Some(Commands::Tui) => tui::run_tui(),
+        None => run_selected_overlay(&cli, theme_override),
+        Some(Commands::Tui) => tui::run_tui(theme_override),
         Some(Commands::Toggle) => run_ipc_cmd(IpcCommand::TogglePassthrough),
         Some(Commands::Undo) => run_ipc_cmd(IpcCommand::Undo),
         Some(Commands::Redo) => run_ipc_cmd(IpcCommand::Redo),
@@ -92,7 +108,7 @@ fn main() {
     }
 }
 
-fn run_selected_overlay(cli: &Cli) -> Result<(), String> {
+fn run_selected_overlay(cli: &Cli, theme_override: Option<theme::ThemeMode>) -> Result<(), String> {
     let backend = if cli.x11 {
         Backend::X11
     } else if cli.wayland {
@@ -102,16 +118,16 @@ fn run_selected_overlay(cli: &Cli) -> Result<(), String> {
     };
 
     match backend {
-        Backend::Wayland => overlay::run_overlay(),
-        Backend::X11 => x11_overlay::run_x11_overlay(),
+        Backend::Wayland => overlay::run_overlay(theme_override),
+        Backend::X11 => x11_overlay::run_x11_overlay(theme_override),
         Backend::Auto => {
             let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
             if session.eq_ignore_ascii_case("x11")
                 || (std::env::var("WAYLAND_DISPLAY").is_err() && std::env::var("DISPLAY").is_ok())
             {
-                x11_overlay::run_x11_overlay()
+                x11_overlay::run_x11_overlay(theme_override)
             } else {
-                overlay::run_overlay()
+                overlay::run_overlay(theme_override)
             }
         }
     }

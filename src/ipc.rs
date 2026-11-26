@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::canvas::{Annotation, EraserMode, Tool};
-use crate::theme::Rgba;
+use crate::theme::{Rgba, ThemeMode};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum IpcCommand {
@@ -20,6 +20,8 @@ pub enum IpcCommand {
     SetWidth(f32),
     SetEraserMode(EraserMode),
     ToggleEraserMode,
+    SetThemeMode(ThemeMode),
+    CycleThemeMode,
     Undo,
     Redo,
     Clear,
@@ -31,6 +33,7 @@ pub struct OverlayState {
     pub passthrough: bool,
     pub tool: Tool,
     pub eraser_mode: EraserMode,
+    pub theme_mode: ThemeMode,
     pub color: Rgba,
     pub width: f32,
     pub stroke_count: usize,
