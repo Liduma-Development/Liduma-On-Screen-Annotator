@@ -11,6 +11,9 @@ It provides:
 
 ## Changelog
 
+### 2026-11-28 — Switched License to GPL-3.0
+- Replaced `LICENSE` with the GNU General Public License v3.0 (`GPL-3.0-only`) and updated `Cargo.toml`, `packaging/losa.spec`, and `README.md`.
+
 ### 2026-11-28 — Layout-Independent Shortcuts, Passthrough Rebind Focus, Photoshop Color Picker, App Accent Customization, & Bold Hotkeys
 - Added physical evdev keycode mapping (`raw_code_to_name`, `format_shortcut_event`, `is_modifier_key` in `src/overlay.rs`) so shortcuts always match physical keys regardless of active keyboard layout (e.g., Persian `ش` resolves to `a`).
 - Fixed shortcut rebinding while Passthrough mode is active (`sync_keyboard_interactivity` in `src/overlay.rs` and `grab_keyboard` in `src/x11_overlay.rs`) so clicking a shortcut in Settings temporarily captures keyboard input until the new key is pressed or cancelled, and added a 120ms toggle debounce in `set_passthrough`.

@@ -6,7 +6,7 @@ Version:        %{_version}
 Release:        1%{?dist}
 Summary:        Losa (Liduma On Screen Annotator) — fast Linux on-screen annotator
 
-License:        MIT
+License:        GPL-3.0-only
 URL:            https://github.com/Liduma-Development/Liduma-On-Screen-Annotator
 Requires:       libxkbcommon, dbus-libs
 

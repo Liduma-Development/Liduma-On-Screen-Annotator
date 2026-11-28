@@ -150,4 +150,4 @@ LOSA_ACCENT="#E9643A" losa
 
 ## License
 
-MIT
+GPL-3.0

@@ -3,7 +3,7 @@ name = "losa"
 version = "0.1.0"
 edition = "2024"
 description = "Losa (Liduma On Screen Annotator) — fast Linux Wayland on-screen annotator with macOS-style dot pointer and TUI"
-license = "MIT"
+license = "GPL-3.0-only"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
