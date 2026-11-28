@@ -11,6 +11,13 @@ It provides:
 
 ## Changelog
 
+### 2026-11-28 — System Cursor Composition, Digital Pen (`zwp_tablet_v2`), Multi-Font, Deep System Theme, & Hide-on-Passthrough
+- Updated `render_dot_cursor` (`src/canvas.rs`) to load the user's active system cursor theme via `xcursor` (`XCURSOR_THEME`, `gsettings`, `kdeglobals`, `~/.icons/default`) and composite it over the exact-diameter colored dot on the hardware cursor plane.
+- Added native `zwp_tablet_manager_v2` / `zwp_tablet_tool_v2` support + `BTN_TOUCH` (`0x14a`) handling in `src/overlay.rs` so digital pens/tablets click, draw, erase, and undo natively.
+- Expanded `load_hud_font` (`src/overlay.rs`) to discover `.ttf`, `.otf`, and `.ttc` fonts via `fc-match` and recursive `~/.local/share/fonts` + `/usr/share/fonts` scanning.
+- Deepened `Theme::detect_with_mode` (`src/theme.rs`) to read `gsettings` `color-scheme`, GTK 3/4 `settings.ini`, KDE `kdeglobals`, and Noctalia palettes (`~/.config/noctalia/palettes/*.json`), and elevated Dark/Light Settings surface contrast.
+- Updated `draw()` (`src/overlay.rs` & `src/x11_overlay.rs`) to hide committed drawings on screen while Passthrough mode is active and restore them in the exact same positions when Draw mode is re-enabled.
+
 ### 2026-11-28 — Hardware Cursor Plane Optimization (Zero Hover CPU / Niri Fix)
 - Moved the arrow + under-tip colored dot (and eraser ring) onto the Wayland hardware cursor surface (`render_dot_cursor` in `src/canvas.rs` + `wl_pointer.set_cursor` in `src/overlay.rs`) so hovering/moving the mouse never triggers full-screen `wl_shm` redraws or 4.2 MB buffer copies on low-end CPUs/GPUs (Pentium G2020 / Radeon HD 5000 on Niri).
 - Full-screen overlay now only redraws during actual strokes, eraser trails, or HUD interactions.

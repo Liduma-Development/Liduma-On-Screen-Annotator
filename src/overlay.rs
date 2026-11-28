@@ -32,7 +32,14 @@ use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use tiny_skia::{Color, Paint, PathBuilder, PixmapMut, Rect, Transform};
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
-use wayland_client::{Connection, QueueHandle};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+use wayland_protocols::wp::tablet::zv2::client::{
+    zwp_tablet_manager_v2::ZwpTabletManagerV2,
+    zwp_tablet_pad_v2::ZwpTabletPadV2,
+    zwp_tablet_seat_v2::{self, ZwpTabletSeatV2},
+    zwp_tablet_tool_v2::{self, ZwpTabletToolV2},
+    zwp_tablet_v2::ZwpTabletV2,
+};
 
 use crate::canvas::{
     indicator_bounds, render_dot_cursor, render_eraser_trail, rgba_to_bgra_inplace, CanvasState,
@@ -43,7 +50,8 @@ use crate::ipc::{bind_listener, socket_path, IpcCommand, IpcResponse, OverlaySta
 use crate::theme::{rgba_to_hex, Rgba, Theme, ThemeMode};
 
 
-const CURSOR_SIZE: u32 = 48;
+const CURSOR_SIZE: u32 = 64;
+const BTN_TOUCH: u32 = 0x14a;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct HudButton {
@@ -107,6 +115,10 @@ struct LosaApp {
 
     pointer: Option<ThemedPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    tablet_manager: Option<ZwpTabletManagerV2>,
+    tablet_seats: Vec<ZwpTabletSeatV2>,
+    tablet_down: bool,
+    tablet_on_surface: bool,
     last_pointer_serial: u32,
     pointer_pos: (f32, f32),
     pointer_inside: bool,
@@ -183,10 +195,18 @@ pub fn run_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> {
     canvas.eraser_mode = cfg.eraser_mode;
     let ipc_listener = bind_listener().ok();
     let _tray = crate::tray::spawn_tray();
+    let tablet_manager = globals.bind::<ZwpTabletManagerV2, _, _>(&qh, 1..=1, ()).ok();
+    let seat_state = SeatState::new(&globals, &qh);
+    let mut tablet_seats = Vec::new();
+    if let Some(tm) = &tablet_manager {
+        for seat in seat_state.seats() {
+            tablet_seats.push(tm.get_tablet_seat(&seat, &qh, ()));
+        }
+    }
 
     let mut app = LosaApp {
         registry_state: RegistryState::new(&globals),
-        seat_state: SeatState::new(&globals, &qh),
+        seat_state,
         output_state: OutputState::new(&globals, &qh),
         compositor_state,
         shm,
@@ -197,6 +217,10 @@ pub fn run_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> {
         cursor_surface,
         pointer: None,
         keyboard: None,
+        tablet_manager,
+        tablet_seats,
+        tablet_down: false,
+        tablet_on_surface: false,
         last_pointer_serial: 0,
         pointer_pos: (0.0, 0.0),
         pointer_inside: false,
@@ -587,7 +611,9 @@ impl LosaApp {
             self.committed_rgba.resize(needed, 0);
             self.committed_rgba.fill(0);
             if let Some(mut pixmap) = PixmapMut::from_bytes(&mut self.committed_rgba, width, height) {
-                self.canvas.render_committed(&mut pixmap);
+                if !self.passthrough {
+                    self.canvas.render_committed(&mut pixmap);
+                }
                 let mut buttons = std::mem::take(&mut self.hud_buttons);
                 let mut hud_rect = self.hud_rect;
                 draw_hud_into(
@@ -1501,14 +1527,16 @@ fn load_hud_font() -> Option<&'static fontdue::Font> {
     static FONT: OnceLock<Option<fontdue::Font>> = OnceLock::new();
     FONT.get_or_init(|| {
         let mut candidates = Vec::new();
-        if let Ok(out) = std::process::Command::new("fc-match")
-            .args(["-f", "%{file}", "sans:weight=bold"])
-            .output()
-        {
-            if out.status.success() {
-                let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !p.is_empty() {
-                    candidates.push(p);
+        for pattern in ["sans:weight=bold", "sans", "monospace"] {
+            if let Ok(out) = std::process::Command::new("fc-match")
+                .args(["-f", "%{file}", pattern])
+                .output()
+            {
+                if out.status.success() {
+                    let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !p.is_empty() {
+                        candidates.push(p);
+                    }
                 }
             }
         }
@@ -1520,8 +1548,13 @@ fn load_hud_font() -> Option<&'static fontdue::Font> {
             "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf".to_string(),
         ]);
 
-        for path in candidates {
-            if let Ok(bytes) = std::fs::read(&path) {
+        // Also scan user & system font directories for any .ttf/.otf/.ttc fallback
+        let mut search_dirs = vec![std::path::PathBuf::from("/usr/share/fonts")];
+        if let Ok(home) = std::env::var("HOME") {
+            search_dirs.push(std::path::PathBuf::from(home).join(".local/share/fonts"));
+        }
+        for path in &candidates {
+            if let Ok(bytes) = std::fs::read(path) {
                 if let Ok(font) =
                     fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default())
                 {
@@ -1529,9 +1562,40 @@ fn load_hud_font() -> Option<&'static fontdue::Font> {
                 }
             }
         }
+        for dir in search_dirs {
+            if let Some(font) = find_first_font_in_dir(&dir, 3) {
+                return Some(font);
+            }
+        }
         None
     })
     .as_ref()
+}
+
+fn find_first_font_in_dir(dir: &std::path::Path, depth: u8) -> Option<fontdue::Font> {
+    if depth == 0 {
+        return None;
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if let Some(f) = find_first_font_in_dir(&p, depth - 1) {
+                return Some(f);
+            }
+        } else if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+            if matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc") {
+                if let Ok(bytes) = std::fs::read(&p) {
+                    if let Ok(font) =
+                        fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default())
+                    {
+                        return Some(font);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Smooth anti-aliased TrueType HUD text renderer (with 3x5 fallback if no system font exists).
@@ -1757,7 +1821,12 @@ impl SeatHandler for LosaApp {
         &mut self.seat_state
     }
 
-    fn new_seat(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _seat: wl_seat::WlSeat) {}
+    fn new_seat(&mut self, _conn: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        if let Some(tm) = &self.tablet_manager {
+            let ts = tm.get_tablet_seat(&seat, qh, ());
+            self.tablet_seats.push(ts);
+        }
+    }
 
     fn new_capability(
         &mut self,
@@ -1874,7 +1943,7 @@ impl PointerHandler for LosaApp {
                             .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
                         self.layer_surface.commit();
                     }
-                    if button == BTN_LEFT {
+                    if button == BTN_LEFT || button == BTN_TOUCH {
                         if self.handle_hud_click(x, y, qh) {
                             continue;
                         }
@@ -1900,7 +1969,7 @@ impl PointerHandler for LosaApp {
                     }
                 }
                 PointerEventKind::Release { button, .. } => {
-                    if button == BTN_LEFT {
+                    if button == BTN_LEFT || button == BTN_TOUCH {
                         self.erasing_instant = false;
                         if self.canvas.end_stroke() {
                             self.committed_dirty = true;
@@ -2248,3 +2317,177 @@ delegate_keyboard!(LosaApp);
 delegate_pointer!(LosaApp);
 delegate_layer!(LosaApp);
 delegate_registry!(LosaApp);
+
+impl Dispatch<ZwpTabletManagerV2, ()> for LosaApp {
+    fn event(
+        _state: &mut Self,
+        _proxy: &ZwpTabletManagerV2,
+        _event: <ZwpTabletManagerV2 as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZwpTabletSeatV2, ()> for LosaApp {
+    fn event(
+        _state: &mut Self,
+        _proxy: &ZwpTabletSeatV2,
+        _event: zwp_tablet_seat_v2::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+
+    wayland_client::event_created_child!(LosaApp, ZwpTabletSeatV2, [
+        zwp_tablet_seat_v2::EVT_TABLET_ADDED_OPCODE => (ZwpTabletV2, ()),
+        zwp_tablet_seat_v2::EVT_TOOL_ADDED_OPCODE => (ZwpTabletToolV2, ()),
+        zwp_tablet_seat_v2::EVT_PAD_ADDED_OPCODE => (ZwpTabletPadV2, ()),
+    ]);
+}
+
+impl Dispatch<ZwpTabletV2, ()> for LosaApp {
+    fn event(
+        _state: &mut Self,
+        _proxy: &ZwpTabletV2,
+        _event: <ZwpTabletV2 as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZwpTabletPadV2, ()> for LosaApp {
+    fn event(
+        _state: &mut Self,
+        _proxy: &ZwpTabletPadV2,
+        _event: <ZwpTabletPadV2 as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZwpTabletToolV2, ()> for LosaApp {
+    fn event(
+        state: &mut Self,
+        tool: &ZwpTabletToolV2,
+        event: zwp_tablet_tool_v2::Event,
+        _data: &(),
+        _conn: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_tablet_tool_v2::Event::ProximityIn {
+                serial, surface, ..
+            } => {
+                state.tablet_on_surface = &surface == state.layer_surface.wl_surface();
+                if state.tablet_on_surface {
+                    state.last_pointer_serial = serial;
+                    state.pointer_inside = true;
+                    if !state.passthrough && (!state.config.show_cursor_dot && state.canvas.tool != Tool::Eraser) {
+                        // Keep default or dot cursor
+                    } else if !state.passthrough {
+                        let hotspot = (CURSOR_SIZE / 2) as i32;
+                        tool.set_cursor(serial, Some(&state.cursor_surface), hotspot, hotspot);
+                    }
+                    if !state.passthrough && !state.keyboard_focused {
+                        state
+                            .layer_surface
+                            .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+                        state.layer_surface.commit();
+                    }
+                }
+            }
+            zwp_tablet_tool_v2::Event::ProximityOut => {
+                state.tablet_on_surface = false;
+                if state.tablet_down {
+                    state.tablet_down = false;
+                    state.erasing_instant = false;
+                    if state.canvas.end_stroke() {
+                        state.committed_dirty = true;
+                        state.needs_redraw = true;
+                    }
+                }
+            }
+            zwp_tablet_tool_v2::Event::Motion { x, y } => {
+                if !state.tablet_on_surface {
+                    return;
+                }
+                let (px, py) = (x as f32, y as f32);
+                state.pointer_pos = (px, py);
+                if !state.passthrough {
+                    if state.canvas.tool == Tool::Eraser {
+                        state.eraser_trail.push_back((px, py, Instant::now()));
+                        if state.eraser_trail.len() > 20 {
+                            state.eraser_trail.pop_front();
+                        }
+                        state.needs_redraw = true;
+                    }
+                    if state.tablet_down {
+                        if state.erasing_instant {
+                            if state.canvas.erase_at(px, py) {
+                                state.committed_dirty = true;
+                            }
+                            state.needs_redraw = true;
+                        } else if state.canvas.active.is_some() {
+                            state.canvas.extend_stroke(px, py);
+                            state.needs_redraw = true;
+                        }
+                    }
+                }
+            }
+            zwp_tablet_tool_v2::Event::Down { .. } => {
+                if !state.tablet_on_surface {
+                    return;
+                }
+                state.tablet_down = true;
+                let (px, py) = state.pointer_pos;
+                if state.handle_hud_click(px, py, qh) {
+                    return;
+                }
+                if !state.passthrough {
+                    if state.canvas.tool == Tool::Eraser
+                        && state.canvas.eraser_mode == EraserMode::Instant
+                    {
+                        state.erasing_instant = true;
+                        if state.canvas.erase_at(px, py) {
+                            state.committed_dirty = true;
+                            state.needs_redraw = true;
+                        }
+                    } else {
+                        state.canvas.begin_stroke(px, py);
+                        state.needs_redraw = true;
+                    }
+                }
+            }
+            zwp_tablet_tool_v2::Event::Up => {
+                state.tablet_down = false;
+                state.erasing_instant = false;
+                if state.canvas.end_stroke() {
+                    state.committed_dirty = true;
+                    state.needs_redraw = true;
+                }
+            }
+            zwp_tablet_tool_v2::Event::Button {
+                button,
+                state: btn_state,
+                ..
+            } => {
+                if matches!(btn_state, wayland_client::WEnum::Value(zwp_tablet_tool_v2::ButtonState::Pressed))
+                    && (button == BTN_RIGHT || button == 0x14b || button == 0x14c)
+                {
+                    if state.canvas.undo() {
+                        state.committed_dirty = true;
+                        state.needs_redraw = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}

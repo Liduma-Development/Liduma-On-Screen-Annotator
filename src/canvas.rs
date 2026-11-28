@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use serde::{Deserialize, Serialize};
 use tiny_skia::{
     BlendMode, Color, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapMut, Stroke as SkiaStroke,
@@ -645,8 +647,107 @@ pub fn indicator_bounds(
     }
 }
 
-/// Render a hardware cursor (48x48) with the exact-diameter colored dot (or eraser ring)
-/// centered at the hotspot AND a crisp arrow cursor on top so both are visible at 0% CPU.
+struct SystemCursorImage {
+    width: u32,
+    height: u32,
+    xhot: u32,
+    yhot: u32,
+    /// Premultiplied RGBA bytes
+    rgba: Vec<u8>,
+}
+
+fn detect_cursor_theme_name() -> String {
+    if let Ok(t) = std::env::var("XCURSOR_THEME") {
+        let t = t.trim().to_string();
+        if !t.is_empty() {
+            return t;
+        }
+    }
+    if let Ok(out) = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "cursor-theme"])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .trim_matches('\'')
+                .trim_matches('"')
+                .to_string();
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let kde = std::path::PathBuf::from(&home).join(".config/kdeglobals");
+        if let Ok(content) = std::fs::read_to_string(kde) {
+            for line in content.lines() {
+                if let Some(val) = line.trim().strip_prefix("cursorTheme=") {
+                    let v = val.trim().to_string();
+                    if !v.is_empty() {
+                        return v;
+                    }
+                }
+            }
+        }
+        let default_idx = std::path::PathBuf::from(&home).join(".icons/default/index.theme");
+        if let Ok(content) = std::fs::read_to_string(default_idx) {
+            for line in content.lines() {
+                if let Some(val) = line.trim().strip_prefix("Inherits=") {
+                    let v = val.trim().to_string();
+                    if !v.is_empty() {
+                        return v;
+                    }
+                }
+            }
+        }
+    }
+    "default".to_string()
+}
+
+fn load_system_cursor() -> Option<&'static SystemCursorImage> {
+    static CURSOR: OnceLock<Option<SystemCursorImage>> = OnceLock::new();
+    CURSOR
+        .get_or_init(|| {
+            let target_size: u32 = std::env::var("XCURSOR_SIZE")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(24);
+            let theme_name = detect_cursor_theme_name();
+            let theme = xcursor::CursorTheme::load(&theme_name);
+            let path = theme
+                .load_icon("left_ptr")
+                .or_else(|| theme.load_icon("default"))
+                .or_else(|| {
+                    xcursor::CursorTheme::load("default").load_icon("left_ptr")
+                })?;
+            let bytes = std::fs::read(path).ok()?;
+            let images = xcursor::parser::parse_xcursor(&bytes)?;
+            let best = images
+                .into_iter()
+                .min_by_key(|img| (img.size as i32 - target_size as i32).abs())?;
+
+            // Convert straight RGBA -> premultiplied RGBA
+            let mut rgba = best.pixels_rgba;
+            for px in rgba.chunks_exact_mut(4) {
+                let a = px[3] as u32;
+                px[0] = ((px[0] as u32 * a) / 255) as u8;
+                px[1] = ((px[1] as u32 * a) / 255) as u8;
+                px[2] = ((px[2] as u32 * a) / 255) as u8;
+            }
+            Some(SystemCursorImage {
+                width: best.width,
+                height: best.height,
+                xhot: best.xhot,
+                yhot: best.yhot,
+                rgba,
+            })
+        })
+        .as_ref()
+}
+
+/// Render a hardware cursor (64x64) with the exact-diameter colored dot (or eraser ring)
+/// centered at the hotspot AND the user's real system cursor image composited on top.
 pub fn render_dot_cursor(size: u32, color: Rgba, brush_width: f32, tool: Tool) -> Pixmap {
     let mut pixmap = Pixmap::new(size, size).expect("cursor pixmap");
     let center = size as f32 / 2.0;
@@ -703,7 +804,42 @@ pub fn render_dot_cursor(size: u32, color: Rgba, brush_width: f32, tool: Tool) -
         }
     }
 
-    // 2. Draw crisp classic arrow cursor on top with its tip at (center, center)
+    // 2. Composite the user's real system cursor on top (aligned at hotspot)
+    if let Some(sys) = load_system_cursor() {
+        let ox = (size as i32 / 2) - sys.xhot as i32;
+        let oy = (size as i32 / 2) - sys.yhot as i32;
+        let dst = pixmap.data_mut();
+        let dw = size as i32;
+        let dh = size as i32;
+        for sy in 0..sys.height as i32 {
+            let dy = oy + sy;
+            if dy < 0 || dy >= dh {
+                continue;
+            }
+            for sx in 0..sys.width as i32 {
+                let dx = ox + sx;
+                if dx < 0 || dx >= dw {
+                    continue;
+                }
+                let s_idx = ((sy as u32 * sys.width + sx as u32) * 4) as usize;
+                let sa = sys.rgba[s_idx + 3] as u32;
+                if sa == 0 {
+                    continue;
+                }
+                let d_idx = ((dy * dw + dx) * 4) as usize;
+                let inv_a = 255 - sa;
+                dst[d_idx] = (sys.rgba[s_idx] as u32 + (dst[d_idx] as u32 * inv_a) / 255).min(255) as u8;
+                dst[d_idx + 1] =
+                    (sys.rgba[s_idx + 1] as u32 + (dst[d_idx + 1] as u32 * inv_a) / 255).min(255) as u8;
+                dst[d_idx + 2] =
+                    (sys.rgba[s_idx + 2] as u32 + (dst[d_idx + 2] as u32 * inv_a) / 255).min(255) as u8;
+                dst[d_idx + 3] = (sa + (dst[d_idx + 3] as u32 * inv_a) / 255).min(255) as u8;
+            }
+        }
+        return pixmap;
+    }
+
+    // Fallback vector arrow if no system cursor theme is available
     let mut pb = PathBuilder::new();
     pb.move_to(center, center);
     pb.line_to(center, center + 15.5);

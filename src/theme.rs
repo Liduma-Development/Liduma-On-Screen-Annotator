@@ -67,6 +67,41 @@ impl Theme {
         let mut accent = [233, 100, 58, 255]; // KDE Breeze orange fallback (#E9643A)
         let mut system_dark = true;
 
+        // 1. Check gsettings color-scheme (works on Niri, GNOME, Hyprland, KDE)
+        if let Ok(out) = std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+                if s.contains("prefer-light") {
+                    system_dark = false;
+                } else if s.contains("prefer-dark") {
+                    system_dark = true;
+                }
+            }
+        }
+
+        // 2. Check GTK 3/4 settings.ini
+        for gtk_ver in ["gtk-4.0", "gtk-3.0"] {
+            if let Some(cfg_dir) = xdg_config_dir() {
+                let p = cfg_dir.join(gtk_ver).join("settings.ini");
+                if let Ok(content) = fs::read_to_string(p) {
+                    for line in content.lines() {
+                        let l = line.trim();
+                        if let Some(val) = l.strip_prefix("gtk-application-prefer-dark-theme=") {
+                            if val.trim() == "1" || val.trim().eq_ignore_ascii_case("true") {
+                                system_dark = true;
+                            } else if val.trim() == "0" || val.trim().eq_ignore_ascii_case("false") {
+                                system_dark = false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Check KDE kdeglobals (AccentColor & ColorScheme)
         if let Some(kde_path) = kdeglobals_path() {
             if let Ok(content) = fs::read_to_string(kde_path) {
                 if let Some(rgb) = parse_kde_accent(&content) {
@@ -74,6 +109,31 @@ impl Theme {
                 }
                 if let Some(dark) = parse_kde_is_dark(&content) {
                     system_dark = dark;
+                }
+            }
+        }
+
+        // 4. Check Noctalia palette if present (e.g. ~/.config/noctalia/palettes/*.json)
+        if let Some(cfg_dir) = xdg_config_dir() {
+            let pal_dir = cfg_dir.join("noctalia").join("palettes");
+            if let Ok(entries) = fs::read_dir(pal_dir) {
+                for entry in entries.flatten() {
+                    if entry.path().extension().and_then(|e| e.to_str()) == Some("json") {
+                        if let Ok(json_str) = fs::read_to_string(entry.path()) {
+                            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json_str) {
+                                if let Some(hex) = val
+                                    .get("dark")
+                                    .and_then(|d| d.get("hover").or_else(|| d.get("primary")))
+                                    .and_then(|v| v.as_str())
+                                {
+                                    if let Some(rgba) = parse_hex_color(hex) {
+                                        accent = rgba;
+                                    }
+                                }
+                            }
+                        }
+                        break;
+                    }
                 }
             }
         }
@@ -94,19 +154,19 @@ impl Theme {
 
         let (bg, surface, border, text, text_muted) = if is_dark {
             (
-                [24, 24, 28, 232],
-                [36, 37, 43, 242],
-                [64, 66, 76, 255],
-                [244, 244, 246, 255],
-                [168, 170, 180, 255],
+                [34, 37, 46, 244],
+                [54, 58, 72, 250],
+                [98, 104, 126, 255],
+                [245, 246, 250, 255],
+                [182, 186, 200, 255],
             )
         } else {
             (
-                [245, 245, 248, 236],
-                [255, 255, 255, 245],
-                [200, 202, 210, 255],
-                [28, 28, 32, 255],
-                [105, 108, 118, 255],
+                [242, 244, 248, 246],
+                [255, 255, 255, 252],
+                [180, 186, 202, 255],
+                [24, 26, 32, 255],
+                [96, 102, 118, 255],
             )
         };
 
@@ -152,6 +212,14 @@ impl Theme {
 
 pub fn rgba_to_hex(rgba: Rgba) -> String {
     format!("#{:02X}{:02X}{:02X}", rgba[0], rgba[1], rgba[2])
+}
+
+fn xdg_config_dir() -> Option<PathBuf> {
+    if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
+        Some(PathBuf::from(xdg))
+    } else {
+        env::var("HOME").ok().map(|h| PathBuf::from(h).join(".config"))
+    }
 }
 
 fn kdeglobals_path() -> Option<PathBuf> {

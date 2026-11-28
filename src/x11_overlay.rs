@@ -514,7 +514,9 @@ impl X11App {
             self.committed_rgba.resize(needed, 0);
             self.committed_rgba.fill(0);
             if let Some(mut pixmap) = PixmapMut::from_bytes(&mut self.committed_rgba, width, height) {
-                self.canvas.render_committed(&mut pixmap);
+                if !self.passthrough {
+                    self.canvas.render_committed(&mut pixmap);
+                }
                 let mut buttons = std::mem::take(&mut self.hud_buttons);
                 let mut hud_rect = self.hud_rect;
                 draw_hud_into(
