@@ -2870,14 +2870,20 @@ fn mouse_button_to_name(button: u32) -> Option<String> {
         0x116 => Some("MouseBack".into()),
         0x117 => Some("MouseTask".into()),
         0x118..=0x11f => Some(format!("Mouse{}", button - 0x110)),
+        0x14b => Some("PenBtn1".into()),
+        0x14c => Some("PenBtn2".into()),
+        0x14d => Some("PenBtn3".into()),
+        _ if button > 0x110 => Some(format!("Btn{button:#x}")),
         _ => None,
     }
 }
 
 fn tablet_button_to_name(button: u32) -> Option<String> {
     match button {
-        0x110 | 0x14a => None, // Pen tip reserved for drawing & UI
+        0x14a => None, // Pen tip uses Down/Up
+        0x110 => Some("PenLeft".into()),
         0x111 => Some("PenRight".into()),
+        0x112 => Some("PenMiddle".into()),
         0x14b => Some("PenBtn1".into()),
         0x14c => Some("PenBtn2".into()),
         0x14d => Some("PenBtn3".into()),
@@ -3021,13 +3027,33 @@ impl Dispatch<ZwpTabletV2, ()> for LosaApp {
 
 impl Dispatch<ZwpTabletPadV2, ()> for LosaApp {
     fn event(
-        _state: &mut Self,
+        state: &mut Self,
         _proxy: &ZwpTabletPadV2,
-        _event: <ZwpTabletPadV2 as Proxy>::Event,
+        event: <ZwpTabletPadV2 as Proxy>::Event,
         _data: &(),
         _conn: &Connection,
-        _qh: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
+        if let wayland_protocols::wp::tablet::zv2::client::zwp_tablet_pad_v2::Event::Button {
+            button,
+            state: btn_state,
+            ..
+        } = event
+        {
+            if matches!(
+                btn_state,
+                wayland_client::WEnum::Value(
+                    wayland_protocols::wp::tablet::zv2::client::zwp_tablet_pad_v2::ButtonState::Pressed
+                )
+            ) {
+                let name = with_modifiers_prefix(&format!("PadBtn{}", button + 1), state.modifiers);
+                if let Some(target) = state.rebinding {
+                    state.finish_rebind(target, name);
+                } else {
+                    state.apply_shortcut_name(&name, qh);
+                }
+            }
+        }
     }
 }
 
