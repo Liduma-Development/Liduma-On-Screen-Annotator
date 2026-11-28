@@ -11,6 +11,9 @@ It provides:
 
 ## Changelog
 
+### 2026-11-28 — Updated Logo & System Tray Icon (`Glossy Screen Annotation Icon.png`)
+- Replaced `assets/losa-logo.png` with `/home/nima/Downloads/Glossy Screen Annotation Icon.png` (1254x1254 RGBA), updating the README logo, desktop launcher icon, and embedded `StatusNotifierItem` system tray icon (`src/tray.rs`).
+
 ### 2026-11-28 — Removed `SAVE COLOR` Button & Added Button Hover/Click Effects
 - Removed the redundant `SAVE COLOR` button (`HudAction::SavePickedColor`) from Settings since picking a color in the Photoshop-style picker already persists immediately.
 - Added visual hover and click/press effects (`hover_btn_idx`, `pressed_btn_idx`, `pointer_down` in `draw_hud_into`, `src/overlay.rs` & `src/x11_overlay.rs`) across all HUD and Settings buttons and circular color swatches.
