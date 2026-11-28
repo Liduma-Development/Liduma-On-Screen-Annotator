@@ -534,6 +534,7 @@ impl X11App {
                     self.canvas.width,
                     self.canvas.color,
                     &self.theme,
+                    self.pointer_pos,
                     &mut buttons,
                     &mut hud_rect,
                 );
@@ -769,6 +770,11 @@ impl X11App {
             Event::MotionNotify(e) => {
                 let (x, y) = (e.event_x as f32, e.event_y as f32);
                 self.pointer_pos = Some((x, y));
+                let (hx, hy, hw, hh) = self.hud_rect;
+                if x >= hx as f32 && x <= (hx + hw) as f32 && y >= hy as f32 && y <= (hy + hh) as f32 {
+                    self.committed_dirty = true;
+                    self.needs_redraw = true;
+                }
                 if !self.passthrough {
                     if self.canvas.tool == Tool::Eraser {
                         self.eraser_trail.push_back((x, y, Instant::now()));

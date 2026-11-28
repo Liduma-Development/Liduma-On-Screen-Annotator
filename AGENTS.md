@@ -11,6 +11,11 @@ It provides:
 
 ## Changelog
 
+### 2026-11-28 — Niri Global Toggle Sync, Solid Eraser Dot Cursor, & HUD Button Hover Tooltips
+- Added automatic Niri compositor keybind sync (`sync_niri_toggle_bind`, `clear_niri_toggle_bind`, `to_niri_kdl_shortcut` in `src/overlay.rs`) so when `toggle_passthrough` is bound to a function key (`F1`–`F12`) or modifier combination (`Ctrl+Shift+A`, `Super+...`), Losa registers a managed `spawn "<exe>" "toggle"` bind in `~/.config/niri/config.kdl` while running and cleans it up on exit — enabling toggling back from Passthrough mode to Draw mode.
+- Updated `render_dot_cursor` and `render_pointer_indicator` (`src/canvas.rs`) to render the Eraser pointer as a solid dot (matching the drawing tools' dot style) instead of an outlined ring.
+- Added hover tooltips (`tooltip_for_action` + tooltip pill in `draw_hud_into`, `src/overlay.rs` & `src/x11_overlay.rs`) showing button names and shortcuts when hovering over HUD buttons.
+
 ### 2026-11-28 — Multi-Arch Release Packages (`.deb`, `.rpm`, `.tar.gz`) & Full Modifier Shortcuts (`Ctrl+Shift+A`, `Super+`)
 - Expanded `.github/workflows/release.yml`, `packaging/build-packages.sh`, and `packaging/losa.spec` to build `.tar.gz`, `.deb`, and `.rpm` packages across 4 Linux architectures: `x86_64`/`amd64`, `i686`/`i386` (32-bit x86), `aarch64`/`arm64`, and `armv7hl`/`armhf` (32-bit ARM), and upload all artifacts to the GitHub Release / Pre-release.
 - Fixed `format_shortcut` (`src/overlay.rs`) and `x11_keycode_to_shortcut` (`src/x11_overlay.rs`) to preserve `Shift+` when combined with `Ctrl`, `Alt`, or `Super` (fixing shortcuts like `Ctrl+Shift+a`), added `Super+` (`mods.logo` / `Mod4Mask`) support, and restricted the `Escape` fallback in `press_key` (`src/overlay.rs`) to unmodified `Escape`.

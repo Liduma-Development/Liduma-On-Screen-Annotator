@@ -142,6 +142,7 @@ struct LosaApp {
     prev_active_rect: Option<(i32, i32, i32, i32)>,
 
     passthrough: bool,
+    niri_global_bind_active: bool,
     settings_open: bool,
     erasing_instant: bool,
     selected_color_slot: usize,
@@ -151,6 +152,7 @@ struct LosaApp {
     theme: Theme,
     hud_buttons: Vec<HudButton>,
     hud_rect: (i32, i32, i32, i32),
+    hover_tooltip: Option<String>,
 
     ipc_listener: Option<UnixListener>,
 }
@@ -241,6 +243,7 @@ pub fn run_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> {
         patch_rgba: Vec::new(),
         prev_active_rect: None,
         passthrough: false,
+        niri_global_bind_active: sync_niri_toggle_bind(&cfg.shortcuts.toggle_passthrough),
         settings_open: false,
         erasing_instant: false,
         selected_color_slot: 0,
@@ -250,6 +253,7 @@ pub fn run_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> {
         theme,
         hud_buttons: Vec::new(),
         hud_rect: (0, 0, 0, 0),
+        hover_tooltip: None,
         ipc_listener,
     };
 
@@ -300,6 +304,7 @@ pub fn run_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> {
         }
     }
 
+    clear_niri_toggle_bind();
     let sock = socket_path();
     if sock.exists() {
         let _ = std::fs::remove_file(sock);
@@ -616,6 +621,11 @@ impl LosaApp {
                 }
                 let mut buttons = std::mem::take(&mut self.hud_buttons);
                 let mut hud_rect = self.hud_rect;
+                let hover_pos = if self.pointer_inside {
+                    Some(self.pointer_pos)
+                } else {
+                    None
+                };
                 draw_hud_into(
                     &mut pixmap,
                     width,
@@ -631,6 +641,7 @@ impl LosaApp {
                     self.canvas.width,
                     self.canvas.color,
                     &self.theme,
+                    hover_pos,
                     &mut buttons,
                     &mut hud_rect,
                 );
@@ -910,6 +921,7 @@ pub(crate) fn draw_hud_into(
     brush_width: f32,
     active_color: Rgba,
     theme: &Theme,
+    hover_pos: Option<(f32, f32)>,
     hud_buttons: &mut Vec<HudButton>,
     hud_rect: &mut (i32, i32, i32, i32),
 ) {
@@ -1284,6 +1296,45 @@ pub(crate) fn draw_hud_into(
         }
     } else {
         *hud_rect = (pill_x as i32, pill_y as i32, pill_w as i32, pill_h as i32);
+    }
+
+    if !hide_hud && !settings_open {
+        if let Some((hx, hy)) = hover_pos {
+            if let Some(btn) = hud_buttons.iter().find(|b| b.contains(hx, hy)) {
+                if let Some(tip) = tooltip_for_action(btn.action, shortcuts) {
+                    let tip_w = (tip.chars().count() as f32 * 6.4 + 16.0).max(52.0);
+                    let tip_h = 22.0_f32;
+                    let tip_x = (btn.x + btn.w * 0.5 - tip_w * 0.5)
+                        .clamp(8.0, (width as f32 - tip_w - 8.0).max(8.0));
+                    let tip_y = btn.y + btn.h + 8.0;
+                    fill_rounded_rect(pixmap, tip_x, tip_y, tip_w, tip_h, 6.0, theme.bg);
+                    stroke_rounded_rect(pixmap, tip_x, tip_y, tip_w, tip_h, 6.0, 1.0, theme.border);
+                    draw_hud_text(pixmap, &tip, tip_x + 8.0, tip_y + 6.0, 10.5, theme.text);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn tooltip_for_action(
+    action: HudAction,
+    shortcuts: &crate::config::ShortcutConfig,
+) -> Option<String> {
+    match action {
+        HudAction::ToggleMode => Some(format!("Draw / Pass ({})", shortcuts.toggle_passthrough)),
+        HudAction::SelectTool(Tool::Pen) => Some("Pen (1)".into()),
+        HudAction::SelectTool(Tool::Highlighter) => Some("Highlighter (2)".into()),
+        HudAction::SelectTool(Tool::Arrow) => Some("Arrow (3)".into()),
+        HudAction::SelectTool(Tool::Line) => Some("Line (4)".into()),
+        HudAction::SelectTool(Tool::Rect) => Some("Rectangle (5)".into()),
+        HudAction::SelectTool(Tool::Circle) => Some("Circle (6)".into()),
+        HudAction::SelectTool(Tool::Eraser) => Some("Eraser (7)".into()),
+        HudAction::SelectColor(idx) => Some(format!("Color {}", idx + 1)),
+        HudAction::Undo => Some(format!("Undo ({})", shortcuts.undo)),
+        HudAction::Clear => Some(format!("Clear ({})", shortcuts.clear)),
+        HudAction::ToggleSettings => Some(format!("Settings ({})", shortcuts.open_settings)),
+        HudAction::Quit => Some(format!("Quit ({})", shortcuts.quit)),
+        _ => None,
     }
 }
 
@@ -1917,6 +1968,16 @@ impl PointerHandler for LosaApp {
                 }
                 PointerEventKind::Motion { .. } => {
                     self.pointer_inside = true;
+                    let new_tip = self
+                        .hud_buttons
+                        .iter()
+                        .find(|b| b.contains(x, y))
+                        .and_then(|b| tooltip_for_action(b.action, &self.config.shortcuts));
+                    if new_tip != self.hover_tooltip {
+                        self.hover_tooltip = new_tip;
+                        self.committed_dirty = true;
+                        self.needs_redraw = true;
+                    }
                     if !self.passthrough {
                         if self.canvas.tool == Tool::Eraser {
                             self.eraser_trail.push_back((x, y, Instant::now()));
@@ -2038,6 +2099,8 @@ impl KeyboardHandler for LosaApp {
                 match target_action {
                     ShortcutAction::TogglePassthrough => {
                         self.config.shortcuts.toggle_passthrough = key_name;
+                        self.niri_global_bind_active =
+                            sync_niri_toggle_bind(&self.config.shortcuts.toggle_passthrough);
                     }
                     ShortcutAction::ToggleCursorDot => {
                         self.config.shortcuts.toggle_cursor_dot = key_name;
@@ -2067,7 +2130,9 @@ impl KeyboardHandler for LosaApp {
                 && !self.modifiers.alt
                 && !self.modifiers.shift
                 && !self.modifiers.logo;
-            if name.eq_ignore_ascii_case(&sc.toggle_passthrough) || plain_escape {
+            let shortcut_matches =
+                !self.niri_global_bind_active && name.eq_ignore_ascii_case(&sc.toggle_passthrough);
+            if shortcut_matches || plain_escape {
                 self.set_passthrough(!self.passthrough, qh);
                 return;
             }
@@ -2500,10 +2565,167 @@ impl Dispatch<ZwpTabletToolV2, ()> for LosaApp {
     }
 }
 
+const NIRI_BIND_START: &str = "// losa-auto-toggle-start";
+const NIRI_BIND_END: &str = "// losa-auto-toggle-end";
+
+fn is_niri_session() -> bool {
+    std::env::var_os("NIRI_SOCKET").is_some()
+        || std::env::var("XDG_CURRENT_DESKTOP")
+            .map(|d| d.eq_ignore_ascii_case("niri"))
+            .unwrap_or(false)
+}
+
+fn niri_config_path() -> Option<std::path::PathBuf> {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        Some(std::path::PathBuf::from(xdg).join("niri").join("config.kdl"))
+    } else {
+        std::env::var("HOME")
+            .ok()
+            .map(|h| std::path::PathBuf::from(h).join(".config").join("niri").join("config.kdl"))
+    }
+}
+
+fn to_niri_kdl_shortcut(shortcut: &str) -> Option<String> {
+    let parts: Vec<&str> = shortcut.split('+').filter(|p| !p.is_empty()).collect();
+    let key = *parts.last()?;
+    let has_modifier = parts.len() > 1;
+    let is_fn_key = key.len() >= 2
+        && (key.starts_with('F') || key.starts_with('f'))
+        && key[1..].chars().all(|c| c.is_ascii_digit());
+    if !has_modifier && !is_fn_key {
+        return None;
+    }
+
+    let mut out = Vec::with_capacity(parts.len());
+    for &m in &parts[..parts.len() - 1] {
+        let norm = if m.eq_ignore_ascii_case("ctrl") {
+            "Ctrl"
+        } else if m.eq_ignore_ascii_case("alt") {
+            "Alt"
+        } else if m.eq_ignore_ascii_case("super") {
+            "Super"
+        } else if m.eq_ignore_ascii_case("shift") {
+            "Shift"
+        } else {
+            m
+        };
+        out.push(norm.to_string());
+    }
+
+    let mapped_key = if key.eq_ignore_ascii_case("enter") {
+        "Return".to_string()
+    } else if key.len() == 1 && key.chars().all(|c| c.is_ascii_alphabetic()) {
+        key.to_ascii_uppercase()
+    } else if is_fn_key {
+        format!("F{}", &key[1..])
+    } else {
+        key.to_string()
+    };
+    out.push(mapped_key);
+    Some(out.join("+"))
+}
+
+fn strip_niri_toggle_bind(content: &str) -> String {
+    let mut kept = Vec::new();
+    let mut skipping = false;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed == NIRI_BIND_START {
+            skipping = true;
+            continue;
+        }
+        if skipping {
+            if trimmed == NIRI_BIND_END {
+                skipping = false;
+            }
+            continue;
+        }
+        kept.push(line);
+    }
+    let mut out = kept.join("\n");
+    if content.ends_with('\n') && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+fn sync_niri_toggle_bind(shortcut: &str) -> bool {
+    if !is_niri_session() {
+        return false;
+    }
+    let Some(path) = niri_config_path() else {
+        return false;
+    };
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    let cleaned = strip_niri_toggle_bind(&raw);
+
+    let Some(kdl_key) = to_niri_kdl_shortcut(shortcut) else {
+        if cleaned != raw {
+            let _ = std::fs::write(&path, cleaned);
+        }
+        return false;
+    };
+
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.into_os_string().into_string().ok())
+        .unwrap_or_else(|| "losa".to_string());
+    let bind_block = format!(
+        "    {NIRI_BIND_START}\n    {kdl_key} hotkey-overlay-title=\"Losa: Toggle Draw / Passthrough\" {{ spawn \"{exe}\" \"toggle\"; }}\n    {NIRI_BIND_END}"
+    );
+
+    let mut lines: Vec<String> = cleaned.lines().map(|l| l.to_string()).collect();
+    let Some(binds_idx) = lines.iter().position(|l| l.trim() == "binds {") else {
+        return false;
+    };
+    lines.insert(binds_idx + 1, bind_block);
+    let mut updated = lines.join("\n");
+    if cleaned.ends_with('\n') || !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    if updated != raw && std::fs::write(&path, &updated).is_ok() {
+        return true;
+    }
+    updated == raw
+}
+
+fn clear_niri_toggle_bind() {
+    if !is_niri_session() {
+        return;
+    }
+    let Some(path) = niri_config_path() else {
+        return;
+    };
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let cleaned = strip_niri_toggle_bind(&raw);
+    if cleaned != raw {
+        let _ = std::fs::write(&path, cleaned);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::format_shortcut;
+    use super::{format_shortcut, to_niri_kdl_shortcut};
     use smithay_client_toolkit::seat::keyboard::{Keysym, Modifiers};
+
+    #[test]
+    fn to_niri_kdl_shortcut_handles_fn_and_modifiers() {
+        assert_eq!(to_niri_kdl_shortcut("F1").as_deref(), Some("F1"));
+        assert_eq!(
+            to_niri_kdl_shortcut("Ctrl+Shift+a").as_deref(),
+            Some("Ctrl+Shift+A")
+        );
+        assert_eq!(
+            to_niri_kdl_shortcut("Super+Enter").as_deref(),
+            Some("Super+Return")
+        );
+        assert_eq!(to_niri_kdl_shortcut("Tab"), None);
+        assert_eq!(to_niri_kdl_shortcut("a"), None);
+    }
 
     #[test]
     fn format_shortcut_preserves_shift_and_super_with_letters() {
