@@ -542,6 +542,7 @@ impl X11App {
                     self.config.custom_accent.is_some(),
                     &self.theme,
                     self.pointer_pos,
+                    self.drawing_button,
                     &mut buttons,
                     &mut hud_rect,
                     &mut sv_rect,
@@ -1082,22 +1083,6 @@ impl X11App {
                 if slot < self.theme.palette.len() {
                     self.theme.palette[slot] = rgba;
                     self.canvas.color = rgba;
-                    self.config.custom_palette = self
-                        .theme
-                        .palette
-                        .iter()
-                        .take(6)
-                        .map(|&c| rgba_to_hex(c))
-                        .collect();
-                    save_config(&self.config);
-                    self.committed_dirty = true;
-                    self.needs_redraw = true;
-                }
-            }
-            HudAction::SavePickedColor => {
-                let slot = self.selected_color_slot.min(5);
-                if slot < self.theme.palette.len() {
-                    self.theme.palette[slot] = self.canvas.color;
                     self.config.custom_palette = self
                         .theme
                         .palette

@@ -11,6 +11,10 @@ It provides:
 
 ## Changelog
 
+### 2026-11-28 — Removed `SAVE COLOR` Button & Added Button Hover/Click Effects
+- Removed the redundant `SAVE COLOR` button (`HudAction::SavePickedColor`) from Settings since picking a color in the Photoshop-style picker already persists immediately.
+- Added visual hover and click/press effects (`hover_btn_idx`, `pressed_btn_idx`, `pointer_down` in `draw_hud_into`, `src/overlay.rs` & `src/x11_overlay.rs`) across all HUD and Settings buttons and circular color swatches.
+
 ### 2026-11-28 — `v0.1.1`: Removed TUI, Fully Customizable Tool Shortcuts (1–7), & Updated README
 - Removed `src/tui.rs`, `ratatui`/`crossterm` dependencies from `Cargo.toml`, `losa tui` subcommand from `src/main.rs`, and `Open TUI Controller` from `src/tray.rs`.
 - Made all 16 shortcuts customizable in `ShortcutConfig` (`src/config.rs`), `draw_hud_into` Settings 4x4 grid + `press_key` (`src/overlay.rs`), and `KeyPress` (`src/x11_overlay.rs`), including `tool_pen`..`tool_eraser` (`1`–`7`), `redo`, `swap_colors`, and `quit`, plus dynamic tool tooltips.

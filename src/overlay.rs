@@ -101,7 +101,6 @@ pub(crate) enum HudAction {
     ToggleCursorDot,
     ToggleHud,
     SetSlotColor(Rgba),
-    SavePickedColor,
     SetCustomAccent(Option<Rgba>),
     UsePickerAsAccent,
     ResetPalette,
@@ -169,7 +168,8 @@ struct LosaApp {
     theme: Theme,
     hud_buttons: Vec<HudButton>,
     hud_rect: (i32, i32, i32, i32),
-    hover_tooltip: Option<String>,
+    hover_btn_idx: Option<usize>,
+    pressed_btn_idx: Option<usize>,
     picker_hsv: (f32, f32, f32),
     picker_drag: Option<PickerDrag>,
     picker_sv_rect: (f32, f32, f32, f32),
@@ -277,7 +277,8 @@ pub fn run_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> {
         theme,
         hud_buttons: Vec::new(),
         hud_rect: (0, 0, 0, 0),
-        hover_tooltip: None,
+        hover_btn_idx: None,
+        pressed_btn_idx: None,
         picker_hsv: init_hsv,
         picker_drag: None,
         picker_sv_rect: (0.0, 0.0, 0.0, 0.0),
@@ -851,6 +852,7 @@ impl LosaApp {
                     self.config.custom_accent.is_some(),
                     &self.theme,
                     hover_pos,
+                    self.pressed_btn_idx.is_some(),
                     &mut buttons,
                     &mut hud_rect,
                     &mut sv_rect,
@@ -1083,23 +1085,6 @@ impl LosaApp {
                     self.needs_redraw = true;
                 }
             }
-            HudAction::SavePickedColor => {
-                let slot = self.selected_color_slot.min(5);
-                if slot < self.theme.palette.len() {
-                    self.theme.palette[slot] = self.canvas.color;
-                    self.config.custom_palette = self
-                        .theme
-                        .palette
-                        .iter()
-                        .take(6)
-                        .map(|&c| rgba_to_hex(c))
-                        .collect();
-                    save_config(&self.config);
-                    self.cursor_dirty = true;
-                    self.committed_dirty = true;
-                    self.needs_redraw = true;
-                }
-            }
             HudAction::SetCustomAccent(opt_rgba) => {
                 self.config.custom_accent = opt_rgba.map(rgba_to_hex);
                 self.theme = Theme::detect_with_mode(self.theme.mode);
@@ -1197,6 +1182,7 @@ pub(crate) fn draw_hud_into(
     has_custom_accent: bool,
     theme: &Theme,
     hover_pos: Option<(f32, f32)>,
+    pointer_down: bool,
     hud_buttons: &mut Vec<HudButton>,
     hud_rect: &mut (i32, i32, i32, i32),
     sv_rect: &mut (f32, f32, f32, f32),
@@ -1559,16 +1545,6 @@ pub(crate) fn draw_hud_into(
             11.0,
             theme.text,
         );
-        let save_x = right_x + 126.0;
-        fill_rounded_rect(pixmap, save_x, r2y + 20.0, 82.0, 24.0, 6.0, theme.accent);
-        draw_hud_text(pixmap, "SAVE COLOR", save_x + 8.0, r2y + 26.0, 10.5, [255, 255, 255, 255]);
-        hud_buttons.push(HudButton {
-            x: save_x,
-            y: r2y + 20.0,
-            w: 82.0,
-            h: 24.0,
-            action: HudAction::SavePickedColor,
-        });
         let rst_x = sp_x + sp_w - 72.0;
         fill_rounded_rect(pixmap, rst_x, r2y + 20.0, 58.0, 24.0, 6.0, theme.surface);
         draw_hud_text(pixmap, "RESET", rst_x + 10.0, r2y + 26.0, 11.0, theme.text);
@@ -1711,9 +1687,33 @@ pub(crate) fn draw_hud_into(
         *hud_rect = (pill_x as i32, pill_y as i32, pill_w as i32, pill_h as i32);
     }
 
-    if !hide_hud && !settings_open {
-        if let Some((hx, hy)) = hover_pos {
-            if let Some(btn) = hud_buttons.iter().find(|b| b.contains(hx, hy)) {
+    if let Some((hx, hy)) = hover_pos {
+        if let Some(btn) = hud_buttons.iter().find(|b| b.contains(hx, hy)) {
+            let is_circle = (btn.w - 22.0).abs() < 0.5 && (btn.h - 22.0).abs() < 0.5;
+            if pointer_down {
+                let press_fill = [theme.accent[0], theme.accent[1], theme.accent[2], 78];
+                if is_circle {
+                    fill_circle(pixmap, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5, 11.5, press_fill);
+                    stroke_circle(pixmap, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5, 12.0, 2.0, theme.accent);
+                } else {
+                    fill_rounded_rect(pixmap, btn.x, btn.y, btn.w, btn.h, 6.0, press_fill);
+                    stroke_rounded_rect(pixmap, btn.x, btn.y, btn.w, btn.h, 6.0, 1.8, theme.accent);
+                }
+            } else {
+                let hover_fill = if theme.is_dark {
+                    [255, 255, 255, 26]
+                } else {
+                    [0, 0, 0, 18]
+                };
+                if is_circle {
+                    stroke_circle(pixmap, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5, 11.5, 1.6, theme.text);
+                } else {
+                    fill_rounded_rect(pixmap, btn.x, btn.y, btn.w, btn.h, 6.0, hover_fill);
+                    stroke_rounded_rect(pixmap, btn.x, btn.y, btn.w, btn.h, 6.0, 1.2, theme.accent);
+                }
+            }
+
+            if !hide_hud && !settings_open {
                 if let Some(tip) = tooltip_for_action(btn.action, shortcuts) {
                     let tip_w = (tip.chars().count() as f32 * 6.4 + 16.0).max(52.0);
                     let tip_h = 22.0_f32;
@@ -2501,13 +2501,9 @@ impl PointerHandler for LosaApp {
                         self.apply_picker_at(x, y, drag);
                         continue;
                     }
-                    let new_tip = self
-                        .hud_buttons
-                        .iter()
-                        .find(|b| b.contains(x, y))
-                        .and_then(|b| tooltip_for_action(b.action, &self.config.shortcuts));
-                    if new_tip != self.hover_tooltip {
-                        self.hover_tooltip = new_tip;
+                    let new_idx = self.hud_buttons.iter().position(|b| b.contains(x, y));
+                    if new_idx != self.hover_btn_idx {
+                        self.hover_btn_idx = new_idx;
                         self.committed_dirty = true;
                         self.needs_redraw = true;
                     }
@@ -2538,6 +2534,11 @@ impl PointerHandler for LosaApp {
                         self.layer_surface.commit();
                     }
                     if button == BTN_LEFT || button == BTN_TOUCH {
+                        if let Some(idx) = self.hud_buttons.iter().position(|b| b.contains(x, y)) {
+                            self.pressed_btn_idx = Some(idx);
+                            self.committed_dirty = true;
+                            self.needs_redraw = true;
+                        }
                         if self.handle_hud_click(x, y, qh) {
                             continue;
                         }
@@ -2576,6 +2577,10 @@ impl PointerHandler for LosaApp {
                 }
                 PointerEventKind::Release { button, .. } => {
                     if button == BTN_LEFT || button == BTN_TOUCH {
+                        if self.pressed_btn_idx.take().is_some() {
+                            self.committed_dirty = true;
+                            self.needs_redraw = true;
+                        }
                         self.picker_drag = None;
                         self.erasing_instant = false;
                         if self.canvas.end_stroke() {
