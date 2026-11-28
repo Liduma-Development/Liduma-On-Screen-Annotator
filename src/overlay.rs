@@ -74,6 +74,12 @@ pub(crate) enum ShortcutAction {
     Quit,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PickerDrag {
+    Sv,
+    Hue,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum HudAction {
     ToggleMode,
@@ -87,6 +93,8 @@ pub(crate) enum HudAction {
     ToggleCursorDot,
     ToggleHud,
     SetSlotColor(Rgba),
+    SetCustomAccent(Option<Rgba>),
+    UsePickerAsAccent,
     ResetPalette,
     StartRebind(ShortcutAction),
     WidthDown,
@@ -153,6 +161,11 @@ struct LosaApp {
     hud_buttons: Vec<HudButton>,
     hud_rect: (i32, i32, i32, i32),
     hover_tooltip: Option<String>,
+    picker_hsv: (f32, f32, f32),
+    picker_drag: Option<PickerDrag>,
+    picker_sv_rect: (f32, f32, f32, f32),
+    picker_hue_rect: (f32, f32, f32, f32),
+    last_toggle_time: Instant,
 
     ipc_listener: Option<UnixListener>,
 }
@@ -193,7 +206,9 @@ pub fn run_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> {
     let theme_mode = theme_override.unwrap_or(cfg.theme_mode);
     let mut theme = Theme::detect_with_mode(theme_mode);
     theme.apply_custom_palette(&cfg.custom_palette);
+    theme.apply_custom_accent(cfg.custom_accent.as_deref());
     let mut canvas = CanvasState::new(theme.palette[0]);
+    let init_hsv = rgba_to_hsv(canvas.color);
     canvas.eraser_mode = cfg.eraser_mode;
     let ipc_listener = bind_listener().ok();
     let _tray = crate::tray::spawn_tray();
@@ -254,6 +269,11 @@ pub fn run_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> {
         hud_buttons: Vec::new(),
         hud_rect: (0, 0, 0, 0),
         hover_tooltip: None,
+        picker_hsv: init_hsv,
+        picker_drag: None,
+        picker_sv_rect: (0.0, 0.0, 0.0, 0.0),
+        picker_hue_rect: (0.0, 0.0, 0.0, 0.0),
+        last_toggle_time: Instant::now() - Duration::from_secs(1),
         ipc_listener,
     };
 
@@ -464,6 +484,8 @@ impl LosaApp {
             IpcCommand::SetThemeMode(tm) => {
                 self.theme = Theme::detect_with_mode(tm);
                 self.theme.apply_custom_palette(&self.config.custom_palette);
+                self.theme
+                    .apply_custom_accent(self.config.custom_accent.as_deref());
                 self.config.theme_mode = tm;
                 save_config(&self.config);
                 self.committed_dirty = true;
@@ -473,6 +495,8 @@ impl LosaApp {
                 let tm = self.theme.mode.cycle();
                 self.theme = Theme::detect_with_mode(tm);
                 self.theme.apply_custom_palette(&self.config.custom_palette);
+                self.theme
+                    .apply_custom_accent(self.config.custom_accent.as_deref());
                 self.config.theme_mode = tm;
                 save_config(&self.config);
                 self.committed_dirty = true;
@@ -524,21 +548,69 @@ impl LosaApp {
         }
     }
 
+    fn sync_keyboard_interactivity(&self) {
+        if !self.passthrough || self.rebinding.is_some() {
+            self.layer_surface
+                .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        } else {
+            self.layer_surface
+                .set_keyboard_interactivity(KeyboardInteractivity::None);
+        }
+        self.layer_surface.commit();
+    }
+
+    fn apply_picker_at(&mut self, x: f32, y: f32, drag: PickerDrag) {
+        match drag {
+            PickerDrag::Sv => {
+                let (rx, ry, rw, rh) = self.picker_sv_rect;
+                if rw <= 1.0 || rh <= 1.0 {
+                    return;
+                }
+                let s = ((x - rx) / rw).clamp(0.0, 1.0);
+                let v = 1.0 - ((y - ry) / rh).clamp(0.0, 1.0);
+                self.picker_hsv.1 = s;
+                self.picker_hsv.2 = v;
+            }
+            PickerDrag::Hue => {
+                let (_, ry, _, rh) = self.picker_hue_rect;
+                if rh <= 1.0 {
+                    return;
+                }
+                let h = (((y - ry) / rh).clamp(0.0, 1.0)) * 360.0;
+                self.picker_hsv.0 = h;
+            }
+        }
+        let rgba = hsv_to_rgba(self.picker_hsv.0, self.picker_hsv.1, self.picker_hsv.2);
+        let slot = self.selected_color_slot.min(5);
+        if slot < self.theme.palette.len() {
+            self.theme.palette[slot] = rgba;
+        }
+        self.canvas.color = rgba;
+        self.cursor_dirty = true;
+        self.config.custom_palette = self
+            .theme
+            .palette
+            .iter()
+            .take(6)
+            .map(|&c| rgba_to_hex(c))
+            .collect();
+        save_config(&self.config);
+        self.committed_dirty = true;
+        self.needs_redraw = true;
+    }
+
     fn set_passthrough(&mut self, passthrough: bool, _qh: &QueueHandle<Self>) {
         if self.passthrough == passthrough {
             return;
         }
+        if self.last_toggle_time.elapsed() < Duration::from_millis(120) {
+            return;
+        }
+        self.last_toggle_time = Instant::now();
         self.passthrough = passthrough;
         self.canvas.active = None;
         self.update_input_region();
-        if passthrough {
-            self.layer_surface
-                .set_keyboard_interactivity(KeyboardInteractivity::None);
-        } else {
-            self.layer_surface
-                .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
-        }
-        self.layer_surface.commit();
+        self.sync_keyboard_interactivity();
         self.cursor_dirty = true;
         self.committed_dirty = true;
         self.needs_redraw = true;
@@ -621,6 +693,8 @@ impl LosaApp {
                 }
                 let mut buttons = std::mem::take(&mut self.hud_buttons);
                 let mut hud_rect = self.hud_rect;
+                let mut sv_rect = self.picker_sv_rect;
+                let mut hue_rect = self.picker_hue_rect;
                 let hover_pos = if self.pointer_inside {
                     Some(self.pointer_pos)
                 } else {
@@ -640,13 +714,19 @@ impl LosaApp {
                     self.canvas.eraser_mode,
                     self.canvas.width,
                     self.canvas.color,
+                    self.picker_hsv,
+                    self.config.custom_accent.is_some(),
                     &self.theme,
                     hover_pos,
                     &mut buttons,
                     &mut hud_rect,
+                    &mut sv_rect,
+                    &mut hue_rect,
                 );
                 self.hud_buttons = buttons;
                 self.hud_rect = hud_rect;
+                self.picker_sv_rect = sv_rect;
+                self.picker_hue_rect = hue_rect;
             }
             self.committed_bgra.resize(needed, 0);
             for (src, dst) in self
@@ -760,6 +840,20 @@ impl LosaApp {
     }
 
     fn handle_hud_click(&mut self, x: f32, y: f32, qh: &QueueHandle<Self>) -> bool {
+        if self.settings_open {
+            let (sx, sy, sw, sh) = self.picker_sv_rect;
+            if x >= sx && x <= sx + sw && y >= sy && y <= sy + sh {
+                self.picker_drag = Some(PickerDrag::Sv);
+                self.apply_picker_at(x, y, PickerDrag::Sv);
+                return true;
+            }
+            let (hx, hy, hw, hh) = self.picker_hue_rect;
+            if x >= hx && x <= hx + hw && y >= hy && y <= hy + hh {
+                self.picker_drag = Some(PickerDrag::Hue);
+                self.apply_picker_at(x, y, PickerDrag::Hue);
+                return true;
+            }
+        }
         let hit = self
             .hud_buttons
             .iter()
@@ -780,6 +874,7 @@ impl LosaApp {
                 if let Some(&c) = self.theme.palette.get(idx) {
                     self.selected_color_slot = idx;
                     self.canvas.color = c;
+                    self.picker_hsv = rgba_to_hsv(c);
                     self.cursor_dirty = true;
                     self.committed_dirty = true;
                     self.needs_redraw = true;
@@ -800,6 +895,7 @@ impl LosaApp {
             HudAction::ToggleSettings => {
                 self.settings_open = !self.settings_open;
                 self.rebinding = None;
+                self.sync_keyboard_interactivity();
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
@@ -815,6 +911,8 @@ impl LosaApp {
                 let tm = self.theme.mode.cycle();
                 self.theme = Theme::detect_with_mode(tm);
                 self.theme.apply_custom_palette(&self.config.custom_palette);
+                self.theme
+                    .apply_custom_accent(self.config.custom_accent.as_deref());
                 self.config.theme_mode = tm;
                 save_config(&self.config);
                 self.committed_dirty = true;
@@ -838,6 +936,7 @@ impl LosaApp {
                 if slot < self.theme.palette.len() {
                     self.theme.palette[slot] = rgba;
                     self.canvas.color = rgba;
+                    self.picker_hsv = rgba_to_hsv(rgba);
                     self.cursor_dirty = true;
                     self.config.custom_palette = self
                         .theme
@@ -851,11 +950,34 @@ impl LosaApp {
                     self.needs_redraw = true;
                 }
             }
+            HudAction::SetCustomAccent(opt_rgba) => {
+                self.config.custom_accent = opt_rgba.map(rgba_to_hex);
+                self.theme = Theme::detect_with_mode(self.theme.mode);
+                self.theme.apply_custom_palette(&self.config.custom_palette);
+                self.theme
+                    .apply_custom_accent(self.config.custom_accent.as_deref());
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            HudAction::UsePickerAsAccent => {
+                self.config.custom_accent = Some(rgba_to_hex(self.canvas.color));
+                self.theme = Theme::detect_with_mode(self.theme.mode);
+                self.theme.apply_custom_palette(&self.config.custom_palette);
+                self.theme
+                    .apply_custom_accent(self.config.custom_accent.as_deref());
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
             HudAction::ResetPalette => {
                 self.config.custom_palette.clear();
                 self.theme = Theme::detect_with_mode(self.theme.mode);
+                self.theme
+                    .apply_custom_accent(self.config.custom_accent.as_deref());
                 if let Some(&c) = self.theme.palette.get(self.selected_color_slot) {
                     self.canvas.color = c;
+                    self.picker_hsv = rgba_to_hsv(c);
                 }
                 save_config(&self.config);
                 self.committed_dirty = true;
@@ -867,6 +989,7 @@ impl LosaApp {
                 } else {
                     Some(action)
                 };
+                self.sync_keyboard_interactivity();
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
@@ -920,10 +1043,14 @@ pub(crate) fn draw_hud_into(
     eraser_mode: EraserMode,
     brush_width: f32,
     active_color: Rgba,
+    picker_hsv: (f32, f32, f32),
+    has_custom_accent: bool,
     theme: &Theme,
     hover_pos: Option<(f32, f32)>,
     hud_buttons: &mut Vec<HudButton>,
     hud_rect: &mut (i32, i32, i32, i32),
+    sv_rect: &mut (f32, f32, f32, f32),
+    hue_rect: &mut (f32, f32, f32, f32),
 ) {
     hud_buttons.clear();
 
@@ -1058,8 +1185,8 @@ pub(crate) fn draw_hud_into(
 
     // Rich Settings Panel
     if settings_open {
-        let sp_w = 540.0_f32;
-        let sp_h = 228.0_f32;
+        let sp_w = 560.0_f32;
+        let sp_h = 336.0_f32;
         let sp_x = ((width as f32) - sp_w) * 0.5;
         let sp_y = if hide_hud { 24.0 } else { pill_y + pill_h + 8.0 };
 
@@ -1163,18 +1290,136 @@ pub(crate) fn draw_hud_into(
         draw_hud_text(pixmap, "+", sx + 6.5, r1y + 6.0, 13.0, theme.text);
         hud_buttons.push(HudButton { x: sx, y: r1y, w: 22.0, h: bh, action: HudAction::WidthUp });
 
-        // Row 2: Color Customizer
-        let r2y = sp_y + 74.0;
+        // Row 2: App Accent Color (System Default vs Custom)
+        let r_acc_y = sp_y + 72.0;
+        draw_hud_text(pixmap, "APP COLOR:", sp_x + 14.0, r_acc_y + 6.0, 10.5, theme.text_muted);
+        let mut ax = sp_x + 92.0;
+        let sys_w = 68.0;
+        fill_rounded_rect(
+            pixmap,
+            ax,
+            r_acc_y,
+            sys_w,
+            24.0,
+            6.0,
+            if !has_custom_accent { theme.accent_soft } else { theme.surface },
+        );
+        stroke_rounded_rect(
+            pixmap,
+            ax,
+            r_acc_y,
+            sys_w,
+            24.0,
+            6.0,
+            1.0,
+            if !has_custom_accent { theme.accent } else { theme.border },
+        );
         draw_hud_text(
             pixmap,
-            &format!("PALETTE SLOT {} (CLICK PRESET TO CUSTOMIZE):", selected_color_slot + 1),
-            sp_x + 14.0,
-            r2y,
+            "SYSTEM",
+            ax + 10.0,
+            r_acc_y + 6.0,
+            10.5,
+            if !has_custom_accent { theme.accent } else { theme.text },
+        );
+        hud_buttons.push(HudButton {
+            x: ax,
+            y: r_acc_y,
+            w: sys_w,
+            h: 24.0,
+            action: HudAction::SetCustomAccent(None),
+        });
+        ax += sys_w + 10.0;
+
+        let accent_presets: [Rgba; 6] = [
+            [59, 130, 246, 255],  // Blue
+            [233, 100, 58, 255],  // Orange
+            [34, 197, 94, 255],   // Green
+            [168, 85, 247, 255],  // Purple
+            [239, 68, 68, 255],   // Red
+            [6, 182, 212, 255],   // Cyan
+        ];
+        for &acol in &accent_presets {
+            fill_circle(pixmap, ax + 10.0, r_acc_y + 12.0, 9.5, acol);
+            if has_custom_accent && theme.accent == acol {
+                stroke_circle(pixmap, ax + 10.0, r_acc_y + 12.0, 11.2, 1.8, theme.text);
+            }
+            hud_buttons.push(HudButton {
+                x: ax,
+                y: r_acc_y + 1.0,
+                w: 22.0,
+                h: 22.0,
+                action: HudAction::SetCustomAccent(Some(acol)),
+            });
+            ax += 26.0;
+        }
+        let use_pick_w = 104.0;
+        let use_pick_x = sp_x + sp_w - use_pick_w - 14.0;
+        fill_rounded_rect(pixmap, use_pick_x, r_acc_y, use_pick_w, 24.0, 6.0, theme.surface);
+        stroke_rounded_rect(pixmap, use_pick_x, r_acc_y, use_pick_w, 24.0, 6.0, 1.0, theme.border);
+        draw_hud_text(pixmap, "SET FROM PICKER", use_pick_x + 8.0, r_acc_y + 6.0, 10.0, theme.text);
+        hud_buttons.push(HudButton {
+            x: use_pick_x,
+            y: r_acc_y,
+            w: use_pick_w,
+            h: 24.0,
+            action: HudAction::UsePickerAsAccent,
+        });
+
+        // Row 3: Photoshop-style 1:1 SV Color Picker + Hue Bar + Palette Presets
+        let r2y = sp_y + 106.0;
+        let sv_x = sp_x + 14.0;
+        let sv_y = r2y;
+        let sv_size = 112.0;
+        let hue_x = sv_x + sv_size + 10.0;
+        let hue_y = sv_y;
+        let hue_w = 16.0;
+        let hue_h = sv_size;
+        *sv_rect = (sv_x, sv_y, sv_size, sv_size);
+        *hue_rect = (hue_x, hue_y, hue_w, hue_h);
+
+        draw_sv_box(pixmap, sv_x, sv_y, sv_size, picker_hsv.0);
+        stroke_rounded_rect(pixmap, sv_x, sv_y, sv_size, sv_size, 3.0, 1.0, theme.border);
+        let sel_x = sv_x + picker_hsv.1.clamp(0.0, 1.0) * sv_size;
+        let sel_y = sv_y + (1.0 - picker_hsv.2.clamp(0.0, 1.0)) * sv_size;
+        stroke_circle(pixmap, sel_x, sel_y, 5.5, 2.0, [0, 0, 0, 200]);
+        stroke_circle(pixmap, sel_x, sel_y, 4.2, 1.6, [255, 255, 255, 255]);
+
+        draw_hue_bar(pixmap, hue_x, hue_y, hue_w, hue_h);
+        stroke_rounded_rect(pixmap, hue_x, hue_y, hue_w, hue_h, 3.0, 1.0, theme.border);
+        let hue_ind_y = hue_y + (picker_hsv.0.clamp(0.0, 360.0) / 360.0) * hue_h;
+        stroke_rounded_rect(pixmap, hue_x - 2.0, hue_ind_y - 2.0, hue_w + 4.0, 4.0, 2.0, 1.5, [255, 255, 255, 255]);
+
+        let right_x = hue_x + hue_w + 18.0;
+        draw_hud_text(
+            pixmap,
+            &format!("PALETTE SLOT {} COLOR:", selected_color_slot + 1),
+            right_x,
+            r2y + 2.0,
             10.5,
             theme.text_muted,
         );
+        fill_rounded_rect(pixmap, right_x, r2y + 20.0, 56.0, 24.0, 6.0, active_color);
+        stroke_rounded_rect(pixmap, right_x, r2y + 20.0, 56.0, 24.0, 6.0, 1.2, theme.border);
+        draw_hud_text(
+            pixmap,
+            &rgba_to_hex(active_color),
+            right_x + 64.0,
+            r2y + 26.0,
+            11.0,
+            theme.text,
+        );
+        let rst_x = sp_x + sp_w - 72.0;
+        fill_rounded_rect(pixmap, rst_x, r2y + 20.0, 58.0, 24.0, 6.0, theme.surface);
+        draw_hud_text(pixmap, "RESET", rst_x + 10.0, r2y + 26.0, 11.0, theme.text);
+        hud_buttons.push(HudButton {
+            x: rst_x,
+            y: r2y + 20.0,
+            w: 58.0,
+            h: 24.0,
+            action: HudAction::ResetPalette,
+        });
 
-        let r2_sw_y = r2y + 18.0;
         let presets: [Rgba; 12] = [
             [233, 100, 58, 255],  // Orange
             [255, 82, 82, 255],   // Coral Red
@@ -1189,34 +1434,26 @@ pub(crate) fn draw_hud_into(
             [250, 204, 21, 255],  // Yellow
             [255, 255, 255, 255], // White
         ];
-        let mut px = sp_x + 14.0;
-        for &pcol in &presets {
-            fill_circle(pixmap, px + 10.0, r2_sw_y + 10.0, 10.0, pcol);
+        for (i, &pcol) in presets.iter().enumerate() {
+            let col = i % 6;
+            let row = i / 6;
+            let px = right_x + (col as f32) * 32.0;
+            let py = r2y + 56.0 + (row as f32) * 28.0;
+            fill_circle(pixmap, px + 10.0, py + 10.0, 10.0, pcol);
             if pcol == active_color {
-                stroke_circle(pixmap, px + 10.0, r2_sw_y + 10.0, 11.5, 1.8, theme.text);
+                stroke_circle(pixmap, px + 10.0, py + 10.0, 11.5, 1.8, theme.text);
             }
             hud_buttons.push(HudButton {
                 x: px - 1.0,
-                y: r2_sw_y - 1.0,
+                y: py - 1.0,
                 w: 22.0,
                 h: 22.0,
                 action: HudAction::SetSlotColor(pcol),
             });
-            px += 26.0;
         }
-        let rst_x = sp_x + sp_w - 72.0;
-        fill_rounded_rect(pixmap, rst_x, r2_sw_y - 2.0, 58.0, 24.0, 6.0, theme.surface);
-        draw_hud_text(pixmap, "RESET", rst_x + 10.0, r2_sw_y + 4.0, 11.0, theme.text);
-        hud_buttons.push(HudButton {
-            x: rst_x,
-            y: r2_sw_y - 2.0,
-            w: 58.0,
-            h: 24.0,
-            action: HudAction::ResetPalette,
-        });
 
-        // Row 3: Customizable Shortcuts (click to rebind)
-        let r3y = sp_y + 124.0;
+        // Row 4: Customizable Shortcuts (NO brackets, bold key!)
+        let r3y = sp_y + 232.0;
         draw_hud_text(
             pixmap,
             "SHORTCUTS (CLICK TO REBIND):",
@@ -1227,20 +1464,20 @@ pub(crate) fn draw_hud_into(
         );
 
         let binds: [(&str, &str, ShortcutAction); 6] = [
-            ("DRAW/PASS", &shortcuts.toggle_passthrough, ShortcutAction::TogglePassthrough),
-            ("CURSOR DOT", &shortcuts.toggle_cursor_dot, ShortcutAction::ToggleCursorDot),
-            ("HIDE HUD", &shortcuts.toggle_hud, ShortcutAction::ToggleHud),
-            ("SETTINGS", &shortcuts.open_settings, ShortcutAction::OpenSettings),
-            ("UNDO", &shortcuts.undo, ShortcutAction::Undo),
-            ("CLEAR", &shortcuts.clear, ShortcutAction::Clear),
+            ("Draw / Pass", &shortcuts.toggle_passthrough, ShortcutAction::TogglePassthrough),
+            ("Cursor Dot", &shortcuts.toggle_cursor_dot, ShortcutAction::ToggleCursorDot),
+            ("Hide HUD", &shortcuts.toggle_hud, ShortcutAction::ToggleHud),
+            ("Settings", &shortcuts.open_settings, ShortcutAction::OpenSettings),
+            ("Undo", &shortcuts.undo, ShortcutAction::Undo),
+            ("Clear", &shortcuts.clear, ShortcutAction::Clear),
         ];
 
         for (idx, (label, key_str, act)) in binds.iter().enumerate() {
             let col = idx % 3;
             let row = idx / 3;
-            let bx = sp_x + 14.0 + (col as f32) * 173.0;
+            let bx = sp_x + 14.0 + (col as f32) * 180.0;
             let by = r3y + 18.0 + (row as f32) * 32.0;
-            let bw = 165.0;
+            let bw = 172.0;
             let bh = 26.0;
             let is_rebinding = rebinding == Some(*act);
 
@@ -1263,15 +1500,21 @@ pub(crate) fn draw_hud_into(
                 1.0,
                 if is_rebinding { theme.accent } else { theme.border },
             );
-            let text = if is_rebinding {
-                format!("{label}: ...")
-            } else {
-                format!("{label}: [{key_str}]")
-            };
+            let prefix = format!("{label}: ");
+            let prefix_w = hud_text_width(&prefix, 10.5);
             draw_hud_text(
                 pixmap,
-                &text,
+                &prefix,
                 bx + 8.0,
+                by + 7.0,
+                10.5,
+                if is_rebinding { theme.accent } else { theme.text_muted },
+            );
+            let key_display = if is_rebinding { "..." } else { *key_str };
+            draw_hud_text_bold(
+                pixmap,
+                key_display,
+                bx + 8.0 + prefix_w,
                 by + 7.0,
                 10.5,
                 if is_rebinding { theme.accent } else { theme.text },
@@ -1706,6 +1949,120 @@ pub(crate) fn draw_hud_text(
 }
 
 /// Minimal crisp 3x5 bitmap font fallback for HUD labels.
+pub(crate) fn draw_hud_text_bold(
+    pixmap: &mut PixmapMut<'_>,
+    text: &str,
+    x: f32,
+    y: f32,
+    px_size: f32,
+    rgba: Rgba,
+) {
+    draw_hud_text(pixmap, text, x, y, px_size, rgba);
+    draw_hud_text(pixmap, text, x + 0.65, y, px_size, rgba);
+}
+
+pub(crate) fn hud_text_width(text: &str, px_size: f32) -> f32 {
+    if let Some(font) = load_hud_font() {
+        text.chars()
+            .map(|ch| font.metrics(ch, px_size).advance_width)
+            .sum()
+    } else {
+        let scale = (px_size / 7.5).max(1.2);
+        text.chars().count() as f32 * 4.0 * scale
+    }
+}
+
+pub(crate) fn hsv_to_rgba(h: f32, s: f32, v: f32) -> Rgba {
+    let h = h.rem_euclid(360.0);
+    let s = s.clamp(0.0, 1.0);
+    let v = v.clamp(0.0, 1.0);
+    let c = v * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r1, g1, b1) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    [
+        ((r1 + m) * 255.0).round() as u8,
+        ((g1 + m) * 255.0).round() as u8,
+        ((b1 + m) * 255.0).round() as u8,
+        255,
+    ]
+}
+
+pub(crate) fn rgba_to_hsv(rgba: Rgba) -> (f32, f32, f32) {
+    let r = rgba[0] as f32 / 255.0;
+    let g = rgba[1] as f32 / 255.0;
+    let b = rgba[2] as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let h = if d < 1e-5 {
+        0.0
+    } else if (max - r).abs() < 1e-5 {
+        60.0 * (((g - b) / d).rem_euclid(6.0))
+    } else if (max - g).abs() < 1e-5 {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    let s = if max < 1e-5 { 0.0 } else { d / max };
+    (h, s, max)
+}
+
+fn draw_sv_box(pixmap: &mut PixmapMut<'_>, x: f32, y: f32, size: f32, hue: f32) {
+    let pw = pixmap.width() as i32;
+    let ph = pixmap.height() as i32;
+    let data = pixmap.data_mut();
+    let x0 = (x.floor() as i32).max(0);
+    let y0 = (y.floor() as i32).max(0);
+    let x1 = ((x + size).ceil() as i32).min(pw);
+    let y1 = ((y + size).ceil() as i32).min(ph);
+    for py in y0..y1 {
+        let v = (1.0 - (py as f32 - y) / size).clamp(0.0, 1.0);
+        for px in x0..x1 {
+            let s = ((px as f32 - x) / size).clamp(0.0, 1.0);
+            let [r, g, b, _] = hsv_to_rgba(hue, s, v);
+            let idx = ((py * pw + px) * 4) as usize;
+            data[idx] = r;
+            data[idx + 1] = g;
+            data[idx + 2] = b;
+            data[idx + 3] = 255;
+        }
+    }
+}
+
+fn draw_hue_bar(pixmap: &mut PixmapMut<'_>, x: f32, y: f32, w: f32, h: f32) {
+    let pw = pixmap.width() as i32;
+    let ph = pixmap.height() as i32;
+    let data = pixmap.data_mut();
+    let x0 = (x.floor() as i32).max(0);
+    let y0 = (y.floor() as i32).max(0);
+    let x1 = ((x + w).ceil() as i32).min(pw);
+    let y1 = ((y + h).ceil() as i32).min(ph);
+    for py in y0..y1 {
+        let hue = (((py as f32 - y) / h).clamp(0.0, 1.0)) * 360.0;
+        let [r, g, b, _] = hsv_to_rgba(hue, 1.0, 1.0);
+        for px in x0..x1 {
+            let idx = ((py * pw + px) * 4) as usize;
+            data[idx] = r;
+            data[idx + 1] = g;
+            data[idx + 2] = b;
+            data[idx + 3] = 255;
+        }
+    }
+}
+
 fn draw_tiny_text(
     pixmap: &mut PixmapMut<'_>,
     text: &str,
@@ -1968,6 +2325,10 @@ impl PointerHandler for LosaApp {
                 }
                 PointerEventKind::Motion { .. } => {
                     self.pointer_inside = true;
+                    if let Some(drag) = self.picker_drag {
+                        self.apply_picker_at(x, y, drag);
+                        continue;
+                    }
                     let new_tip = self
                         .hud_buttons
                         .iter()
@@ -2031,6 +2392,7 @@ impl PointerHandler for LosaApp {
                 }
                 PointerEventKind::Release { button, .. } => {
                     if button == BTN_LEFT || button == BTN_TOUCH {
+                        self.picker_drag = None;
                         self.erasing_instant = false;
                         if self.canvas.end_stroke() {
                             self.committed_dirty = true;
@@ -2085,16 +2447,17 @@ impl KeyboardHandler for LosaApp {
         event: KeyEvent,
     ) {
         if let Some(target_action) = self.rebinding {
-            if event.keysym == Keysym::Escape {
+            if event.keysym == Keysym::Escape || event.raw_code == 1 {
                 self.rebinding = None;
+                self.sync_keyboard_interactivity();
                 self.committed_dirty = true;
                 self.needs_redraw = true;
                 return;
             }
-            if is_modifier_keysym(event.keysym) {
+            if is_modifier_key(&event) {
                 return;
             }
-            if let Some(key_name) = format_shortcut(event.keysym, self.modifiers) {
+            if let Some(key_name) = format_shortcut_event(&event, self.modifiers) {
                 self.rebinding = None;
                 match target_action {
                     ShortcutAction::TogglePassthrough => {
@@ -2117,22 +2480,21 @@ impl KeyboardHandler for LosaApp {
                     ShortcutAction::Quit => self.config.shortcuts.quit = key_name,
                 }
                 save_config(&self.config);
+                self.sync_keyboard_interactivity();
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
             return;
         }
 
-        if let Some(name) = format_shortcut(event.keysym, self.modifiers) {
+        if let Some(name) = format_shortcut_event(&event, self.modifiers) {
             let sc = &self.config.shortcuts;
-            let plain_escape = event.keysym == Keysym::Escape
+            let plain_escape = (event.keysym == Keysym::Escape || event.raw_code == 1)
                 && !self.modifiers.ctrl
                 && !self.modifiers.alt
                 && !self.modifiers.shift
                 && !self.modifiers.logo;
-            let shortcut_matches =
-                !self.niri_global_bind_active && name.eq_ignore_ascii_case(&sc.toggle_passthrough);
-            if shortcut_matches || plain_escape {
+            if name.eq_ignore_ascii_case(&sc.toggle_passthrough) || plain_escape {
                 self.set_passthrough(!self.passthrough, qh);
                 return;
             }
@@ -2304,6 +2666,97 @@ fn is_modifier_keysym(sym: Keysym) -> bool {
             | Keysym::Caps_Lock
             | Keysym::Num_Lock
     )
+}
+
+fn is_modifier_key(event: &KeyEvent) -> bool {
+    is_modifier_keysym(event.keysym)
+        || matches!(event.raw_code, 29 | 42 | 54 | 56 | 58 | 69 | 97 | 100 | 125 | 126)
+}
+
+fn raw_code_to_name(raw_code: u32) -> Option<String> {
+    let s = match raw_code {
+        2 => "1",
+        3 => "2",
+        4 => "3",
+        5 => "4",
+        6 => "5",
+        7 => "6",
+        8 => "7",
+        9 => "8",
+        10 => "9",
+        11 => "0",
+        14 => "BackSpace",
+        15 => "Tab",
+        16 => "q",
+        17 => "w",
+        18 => "e",
+        19 => "r",
+        20 => "t",
+        21 => "y",
+        22 => "u",
+        23 => "i",
+        24 => "o",
+        25 => "p",
+        28 => "Enter",
+        30 => "a",
+        31 => "s",
+        32 => "d",
+        33 => "f",
+        34 => "g",
+        35 => "h",
+        36 => "j",
+        37 => "k",
+        38 => "l",
+        44 => "z",
+        45 => "x",
+        46 => "c",
+        47 => "v",
+        48 => "b",
+        49 => "n",
+        50 => "m",
+        51 => ",",
+        52 => ".",
+        53 => "/",
+        57 => "Space",
+        59 => "F1",
+        60 => "F2",
+        61 => "F3",
+        62 => "F4",
+        63 => "F5",
+        64 => "F6",
+        65 => "F7",
+        66 => "F8",
+        67 => "F9",
+        68 => "F10",
+        87 => "F11",
+        88 => "F12",
+        103 => "Up",
+        105 => "Left",
+        106 => "Right",
+        108 => "Down",
+        111 => "Delete",
+        _ => return None,
+    };
+    Some(s.to_string())
+}
+
+fn format_shortcut_event(event: &KeyEvent, mods: Modifiers) -> Option<String> {
+    let base = raw_code_to_name(event.raw_code).or_else(|| keysym_to_name(event.keysym))?;
+    let mut out = String::new();
+    if mods.ctrl {
+        out.push_str("Ctrl+");
+    }
+    if mods.alt {
+        out.push_str("Alt+");
+    }
+    if mods.logo {
+        out.push_str("Super+");
+    }
+    if mods.shift && (mods.ctrl || mods.alt || mods.logo || base.len() > 1) {
+        out.push_str("Shift+");
+    }
+    out.push_str(&base);
+    Some(out)
 }
 
 fn format_shortcut(sym: Keysym, mods: Modifiers) -> Option<String> {

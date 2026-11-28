@@ -276,3 +276,14 @@ pub fn parse_hex_color(s: &str) -> Option<Rgba> {
         None
     }
 }
+
+impl Theme {
+    pub fn apply_custom_accent(&mut self, custom_accent: Option<&str>) {
+        if let Some(hex) = custom_accent {
+            if let Some(c) = parse_hex_color(hex) {
+                self.accent = c;
+                self.accent_soft = [c[0], c[1], c[2], if self.is_dark { 58 } else { 42 }];
+            }
+        }
+    }
+}

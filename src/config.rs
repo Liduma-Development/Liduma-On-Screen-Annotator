@@ -64,6 +64,8 @@ pub struct LosaConfig {
     #[serde(default)]
     pub custom_palette: Vec<String>,
     #[serde(default)]
+    pub custom_accent: Option<String>,
+    #[serde(default)]
     pub shortcuts: ShortcutConfig,
 }
 
@@ -79,6 +81,7 @@ impl Default for LosaConfig {
             show_cursor_dot: true,
             hide_hud: false,
             custom_palette: Vec::new(),
+            custom_accent: None,
             shortcuts: ShortcutConfig::default(),
         }
     }

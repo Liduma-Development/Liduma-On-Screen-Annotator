@@ -21,7 +21,9 @@ use crate::canvas::{
 };
 use crate::config::{load_config, save_config, LosaConfig};
 use crate::ipc::{bind_listener, socket_path, IpcCommand, IpcResponse, OverlayState};
-use crate::overlay::{draw_hud_into, union_rect, HudAction, HudButton, ShortcutAction};
+use crate::overlay::{
+    draw_hud_into, rgba_to_hsv, union_rect, HudAction, HudButton, ShortcutAction,
+};
 use crate::theme::{rgba_to_hex, Theme, ThemeMode};
 
 
@@ -147,6 +149,7 @@ pub fn run_x11_overlay(theme_override: Option<ThemeMode>) -> Result<(), String> 
     let theme_mode = theme_override.unwrap_or(cfg.theme_mode);
     let mut theme = Theme::detect_with_mode(theme_mode);
     theme.apply_custom_palette(&cfg.custom_palette);
+    theme.apply_custom_accent(cfg.custom_accent.as_deref());
     let mut canvas = CanvasState::new(theme.palette[0]);
     canvas.eraser_mode = cfg.eraser_mode;
     let ipc_listener = bind_listener().ok();
@@ -519,6 +522,8 @@ impl X11App {
                 }
                 let mut buttons = std::mem::take(&mut self.hud_buttons);
                 let mut hud_rect = self.hud_rect;
+                let mut sv_rect = (0.0, 0.0, 0.0, 0.0);
+                let mut hue_rect = (0.0, 0.0, 0.0, 0.0);
                 draw_hud_into(
                     &mut pixmap,
                     width,
@@ -533,10 +538,14 @@ impl X11App {
                     self.canvas.eraser_mode,
                     self.canvas.width,
                     self.canvas.color,
+                    rgba_to_hsv(self.canvas.color),
+                    self.config.custom_accent.is_some(),
                     &self.theme,
                     self.pointer_pos,
                     &mut buttons,
                     &mut hud_rect,
+                    &mut sv_rect,
+                    &mut hue_rect,
                 );
                 self.hud_buttons = buttons;
                 self.hud_rect = hud_rect;
@@ -1016,9 +1025,31 @@ impl X11App {
                     self.needs_redraw = true;
                 }
             }
+            HudAction::SetCustomAccent(opt_rgba) => {
+                self.config.custom_accent = opt_rgba.map(rgba_to_hex);
+                self.theme = Theme::detect_with_mode(self.theme.mode);
+                self.theme.apply_custom_palette(&self.config.custom_palette);
+                self.theme
+                    .apply_custom_accent(self.config.custom_accent.as_deref());
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            HudAction::UsePickerAsAccent => {
+                self.config.custom_accent = Some(rgba_to_hex(self.canvas.color));
+                self.theme = Theme::detect_with_mode(self.theme.mode);
+                self.theme.apply_custom_palette(&self.config.custom_palette);
+                self.theme
+                    .apply_custom_accent(self.config.custom_accent.as_deref());
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
             HudAction::ResetPalette => {
                 self.config.custom_palette.clear();
                 self.theme = Theme::detect_with_mode(self.theme.mode);
+                self.theme
+                    .apply_custom_accent(self.config.custom_accent.as_deref());
                 if let Some(&c) = self.theme.palette.get(self.selected_color_slot) {
                     self.canvas.color = c;
                 }
@@ -1032,6 +1063,17 @@ impl X11App {
                 } else {
                     Some(action)
                 };
+                if self.rebinding.is_some() {
+                    let _ = self.conn.grab_keyboard(
+                        false,
+                        self.window,
+                        x11rb::CURRENT_TIME,
+                        GrabMode::ASYNC,
+                        GrabMode::ASYNC,
+                    );
+                } else if self.passthrough {
+                    let _ = self.conn.ungrab_keyboard(x11rb::CURRENT_TIME);
+                }
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }

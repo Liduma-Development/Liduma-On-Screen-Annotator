@@ -4,7 +4,9 @@
 
 # Losa — Liduma On Screen Annotator
 
-**Losa** is a fast, lightweight, Linux-first on-screen annotator written in **Rust**. It lets you draw directly over your desktop using a native Wayland layer-shell overlay, features a **macOS-style dot draw pointer** that tracks your cursor hotspot, automatically adopts your **system theme accent color** (e.g., KDE Plasma `kdeglobals` orange), and includes a **TUI** (`ratatui`) for remote control, live desktop preview, and terminal scratchpad drawing.
+**Losa** is a fast, lightweight, Linux-first on-screen annotator written in **Rust**. It lets you draw directly over your desktop using a native Wayland layer-shell overlay, features a **macOS-style dot draw pointer** that tracks your cursor hotspot, automatically adopts your **system theme accent color** (or a custom accent), and includes a **TUI** (`ratatui`) for remote control, live desktop preview, and terminal scratchpad drawing.
+
+> **Note:** This project is **vibecoded** with AI assistance.
 
 ---
 

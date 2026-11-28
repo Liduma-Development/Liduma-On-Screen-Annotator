@@ -11,6 +11,13 @@ It provides:
 
 ## Changelog
 
+### 2026-11-28 — Layout-Independent Shortcuts, Passthrough Rebind Focus, Photoshop Color Picker, App Accent Customization, & Bold Hotkeys
+- Added physical evdev keycode mapping (`raw_code_to_name`, `format_shortcut_event`, `is_modifier_key` in `src/overlay.rs`) so shortcuts always match physical keys regardless of active keyboard layout (e.g., Persian `ش` resolves to `a`).
+- Fixed shortcut rebinding while Passthrough mode is active (`sync_keyboard_interactivity` in `src/overlay.rs` and `grab_keyboard` in `src/x11_overlay.rs`) so clicking a shortcut in Settings temporarily captures keyboard input until the new key is pressed or cancelled, and added a 120ms toggle debounce in `set_passthrough`.
+- Added a Photoshop-style 1:1 Saturation/Value square + Hue bar color picker (`draw_sv_box`, `draw_hue_bar`, `hsv_to_rgba`, `rgba_to_hsv`, drag-to-pick in `src/overlay.rs`) in Settings.
+- Added App Accent customization (`custom_accent` in `src/config.rs`, `Theme::apply_custom_accent` in `src/theme.rs`, `SYSTEM` / preset circles / `SET FROM PICKER` in `src/overlay.rs` & `src/x11_overlay.rs`).
+- Formatted Settings hotkeys without `[ ]` brackets and with bold key labels (`draw_hud_text_bold`), added `LICENSE` (MIT), and noted that the project is vibecoded in `README.md`.
+
 ### 2026-11-28 — Niri Global Toggle Sync, Solid Eraser Dot Cursor, & HUD Button Hover Tooltips
 - Added automatic Niri compositor keybind sync (`sync_niri_toggle_bind`, `clear_niri_toggle_bind`, `to_niri_kdl_shortcut` in `src/overlay.rs`) so when `toggle_passthrough` is bound to a function key (`F1`–`F12`) or modifier combination (`Ctrl+Shift+A`, `Super+...`), Losa registers a managed `spawn "<exe>" "toggle"` bind in `~/.config/niri/config.kdl` while running and cleans it up on exit — enabling toggling back from Passthrough mode to Draw mode.
 - Updated `render_dot_cursor` and `render_pointer_indicator` (`src/canvas.rs`) to render the Eraser pointer as a solid dot (matching the drawing tools' dot style) instead of an outlined ring.
