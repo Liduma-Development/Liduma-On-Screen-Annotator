@@ -1,17 +1,15 @@
 [package]
 name = "losa"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
-description = "Losa (Liduma On Screen Annotator) — fast Linux Wayland on-screen annotator with macOS-style dot pointer and TUI"
+description = "Losa (Liduma On Screen Annotator) — fast Linux Wayland & X11 on-screen annotator with macOS-style dot pointer"
 license = "GPL-3.0-only"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
-crossterm = "0.28"
 fontdue = "0.9"
 ksni = "0.2"
 png = "0.17"
-ratatui = "0.29"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 smithay-client-toolkit = "0.19"

@@ -1,5 +1,3 @@
-use std::process::{Command, Stdio};
-
 use ksni::menu::{MenuItem, StandardItem, SubMenu};
 use ksni::{Icon, Tray, TrayService};
 
@@ -125,20 +123,6 @@ impl Tray for LosaTray {
                         ..Default::default()
                     }),
                 ],
-                ..Default::default()
-            }),
-            MenuItem::Standard(StandardItem {
-                label: "Open TUI Controller".to_string(),
-                activate: Box::new(|_| {
-                    if let Ok(exe) = std::env::current_exe() {
-                        let _ = Command::new(exe)
-                            .arg("tui")
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .spawn();
-                    }
-                }),
                 ..Default::default()
             }),
             MenuItem::Separator,

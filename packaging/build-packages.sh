@@ -93,7 +93,7 @@ Depends: libxkbcommon0, libdbus-1-3
 Maintainer: Liduma Development <dev@liduma.org>
 Description: Losa (Liduma On Screen Annotator) — fast Linux on-screen annotator
  Fast Wayland and X11 desktop annotator with under-cursor dot pointer,
- system theme integration, instant whole-shape eraser, system tray, and TUI.
+ system theme integration, instant whole-shape eraser, and system tray.
 EOF
 
 DEB_OUT="$DIST_DIR/losa_${VERSION}_${DEB_ARCH}.deb"

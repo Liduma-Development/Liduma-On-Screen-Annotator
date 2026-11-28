@@ -71,6 +71,14 @@ pub(crate) enum ShortcutAction {
     Undo,
     Redo,
     Clear,
+    SwapColors,
+    ToolPen,
+    ToolHighlighter,
+    ToolArrow,
+    ToolLine,
+    ToolRect,
+    ToolCircle,
+    ToolEraser,
     Quit,
 }
 
@@ -93,6 +101,7 @@ pub(crate) enum HudAction {
     ToggleCursorDot,
     ToggleHud,
     SetSlotColor(Rgba),
+    SavePickedColor,
     SetCustomAccent(Option<Rgba>),
     UsePickerAsAccent,
     ResetPalette,
@@ -599,6 +608,130 @@ impl LosaApp {
         self.needs_redraw = true;
     }
 
+    fn finish_rebind(&mut self, target_action: ShortcutAction, key_name: String) {
+        self.rebinding = None;
+        match target_action {
+            ShortcutAction::TogglePassthrough => {
+                self.config.shortcuts.toggle_passthrough = key_name;
+                self.niri_global_bind_active =
+                    sync_niri_toggle_bind(&self.config.shortcuts.toggle_passthrough);
+            }
+            ShortcutAction::ToggleCursorDot => {
+                self.config.shortcuts.toggle_cursor_dot = key_name;
+            }
+            ShortcutAction::ToggleHud => {
+                self.config.shortcuts.toggle_hud = key_name;
+            }
+            ShortcutAction::OpenSettings => {
+                self.config.shortcuts.open_settings = key_name;
+            }
+            ShortcutAction::Undo => self.config.shortcuts.undo = key_name,
+            ShortcutAction::Redo => self.config.shortcuts.redo = key_name,
+            ShortcutAction::Clear => self.config.shortcuts.clear = key_name,
+            ShortcutAction::SwapColors => self.config.shortcuts.swap_colors = key_name,
+            ShortcutAction::ToolPen => self.config.shortcuts.tool_pen = key_name,
+            ShortcutAction::ToolHighlighter => {
+                self.config.shortcuts.tool_highlighter = key_name;
+            }
+            ShortcutAction::ToolArrow => self.config.shortcuts.tool_arrow = key_name,
+            ShortcutAction::ToolLine => self.config.shortcuts.tool_line = key_name,
+            ShortcutAction::ToolRect => self.config.shortcuts.tool_rect = key_name,
+            ShortcutAction::ToolCircle => self.config.shortcuts.tool_circle = key_name,
+            ShortcutAction::ToolEraser => self.config.shortcuts.tool_eraser = key_name,
+            ShortcutAction::Quit => self.config.shortcuts.quit = key_name,
+        }
+        save_config(&self.config);
+        self.sync_keyboard_interactivity();
+        self.committed_dirty = true;
+        self.needs_redraw = true;
+    }
+
+    fn apply_shortcut_name(&mut self, name: &str, qh: &QueueHandle<Self>) -> bool {
+        let sc = &self.config.shortcuts;
+        if name.eq_ignore_ascii_case(&sc.toggle_passthrough) {
+            self.set_passthrough(!self.passthrough, qh);
+            return true;
+        }
+        if name.eq_ignore_ascii_case(&sc.toggle_cursor_dot) {
+            self.config.show_cursor_dot = !self.config.show_cursor_dot;
+            save_config(&self.config);
+            self.cursor_dirty = true;
+            self.committed_dirty = true;
+            self.needs_redraw = true;
+            return true;
+        }
+        if name.eq_ignore_ascii_case(&sc.toggle_hud) {
+            self.config.hide_hud = !self.config.hide_hud;
+            save_config(&self.config);
+            self.committed_dirty = true;
+            self.needs_redraw = true;
+            return true;
+        }
+        if name.eq_ignore_ascii_case(&sc.open_settings) {
+            self.settings_open = !self.settings_open;
+            self.committed_dirty = true;
+            self.needs_redraw = true;
+            return true;
+        }
+        if name.eq_ignore_ascii_case(&sc.quit) {
+            self.exit = true;
+            return true;
+        }
+        if name.eq_ignore_ascii_case(&sc.undo) {
+            if self.canvas.undo() {
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            return true;
+        }
+        if name.eq_ignore_ascii_case(&sc.redo) {
+            if self.canvas.redo() {
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            return true;
+        }
+        if name.eq_ignore_ascii_case(&sc.clear) {
+            if self.canvas.clear() {
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            return true;
+        }
+        if name.eq_ignore_ascii_case(&sc.swap_colors) {
+            let next_slot = if self.selected_color_slot == 0 { 1 } else { 0 };
+            if let Some(&c) = self.theme.palette.get(next_slot) {
+                self.selected_color_slot = next_slot;
+                self.canvas.color = c;
+                self.picker_hsv = rgba_to_hsv(c);
+                self.cursor_dirty = true;
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
+            return true;
+        }
+        let tool_match = [
+            (&sc.tool_pen, Tool::Pen),
+            (&sc.tool_highlighter, Tool::Highlighter),
+            (&sc.tool_arrow, Tool::Arrow),
+            (&sc.tool_line, Tool::Line),
+            (&sc.tool_rect, Tool::Rect),
+            (&sc.tool_circle, Tool::Circle),
+            (&sc.tool_eraser, Tool::Eraser),
+        ]
+        .into_iter()
+        .find(|(bind, _)| name.eq_ignore_ascii_case(bind))
+        .map(|(_, tool)| tool);
+        if let Some(tool) = tool_match {
+            self.canvas.tool = tool;
+            self.cursor_dirty = true;
+            self.committed_dirty = true;
+            self.needs_redraw = true;
+            return true;
+        }
+        false
+    }
+
     fn set_passthrough(&mut self, passthrough: bool, _qh: &QueueHandle<Self>) {
         if self.passthrough == passthrough {
             return;
@@ -950,6 +1083,23 @@ impl LosaApp {
                     self.needs_redraw = true;
                 }
             }
+            HudAction::SavePickedColor => {
+                let slot = self.selected_color_slot.min(5);
+                if slot < self.theme.palette.len() {
+                    self.theme.palette[slot] = self.canvas.color;
+                    self.config.custom_palette = self
+                        .theme
+                        .palette
+                        .iter()
+                        .take(6)
+                        .map(|&c| rgba_to_hex(c))
+                        .collect();
+                    save_config(&self.config);
+                    self.cursor_dirty = true;
+                    self.committed_dirty = true;
+                    self.needs_redraw = true;
+                }
+            }
             HudAction::SetCustomAccent(opt_rgba) => {
                 self.config.custom_accent = opt_rgba.map(rgba_to_hex);
                 self.theme = Theme::detect_with_mode(self.theme.mode);
@@ -1186,7 +1336,7 @@ pub(crate) fn draw_hud_into(
     // Rich Settings Panel
     if settings_open {
         let sp_w = 560.0_f32;
-        let sp_h = 336.0_f32;
+        let sp_h = 398.0_f32;
         let sp_x = ((width as f32) - sp_w) * 0.5;
         let sp_y = if hide_hud { 24.0 } else { pill_y + pill_h + 8.0 };
 
@@ -1409,6 +1559,16 @@ pub(crate) fn draw_hud_into(
             11.0,
             theme.text,
         );
+        let save_x = right_x + 126.0;
+        fill_rounded_rect(pixmap, save_x, r2y + 20.0, 82.0, 24.0, 6.0, theme.accent);
+        draw_hud_text(pixmap, "SAVE COLOR", save_x + 8.0, r2y + 26.0, 10.5, [255, 255, 255, 255]);
+        hud_buttons.push(HudButton {
+            x: save_x,
+            y: r2y + 20.0,
+            w: 82.0,
+            h: 24.0,
+            action: HudAction::SavePickedColor,
+        });
         let rst_x = sp_x + sp_w - 72.0;
         fill_rounded_rect(pixmap, rst_x, r2y + 20.0, 58.0, 24.0, 6.0, theme.surface);
         draw_hud_text(pixmap, "RESET", rst_x + 10.0, r2y + 26.0, 11.0, theme.text);
@@ -1463,21 +1623,31 @@ pub(crate) fn draw_hud_into(
             theme.text_muted,
         );
 
-        let binds: [(&str, &str, ShortcutAction); 6] = [
-            ("Draw / Pass", &shortcuts.toggle_passthrough, ShortcutAction::TogglePassthrough),
-            ("Cursor Dot", &shortcuts.toggle_cursor_dot, ShortcutAction::ToggleCursorDot),
-            ("Hide HUD", &shortcuts.toggle_hud, ShortcutAction::ToggleHud),
-            ("Settings", &shortcuts.open_settings, ShortcutAction::OpenSettings),
+        let binds: [(&str, &str, ShortcutAction); 16] = [
+            ("Pass", &shortcuts.toggle_passthrough, ShortcutAction::TogglePassthrough),
+            ("Dot", &shortcuts.toggle_cursor_dot, ShortcutAction::ToggleCursorDot),
+            ("HUD", &shortcuts.toggle_hud, ShortcutAction::ToggleHud),
+            ("Config", &shortcuts.open_settings, ShortcutAction::OpenSettings),
             ("Undo", &shortcuts.undo, ShortcutAction::Undo),
+            ("Redo", &shortcuts.redo, ShortcutAction::Redo),
             ("Clear", &shortcuts.clear, ShortcutAction::Clear),
+            ("Swap", &shortcuts.swap_colors, ShortcutAction::SwapColors),
+            ("Pen", &shortcuts.tool_pen, ShortcutAction::ToolPen),
+            ("High", &shortcuts.tool_highlighter, ShortcutAction::ToolHighlighter),
+            ("Arrow", &shortcuts.tool_arrow, ShortcutAction::ToolArrow),
+            ("Line", &shortcuts.tool_line, ShortcutAction::ToolLine),
+            ("Rect", &shortcuts.tool_rect, ShortcutAction::ToolRect),
+            ("Circle", &shortcuts.tool_circle, ShortcutAction::ToolCircle),
+            ("Erase", &shortcuts.tool_eraser, ShortcutAction::ToolEraser),
+            ("Quit", &shortcuts.quit, ShortcutAction::Quit),
         ];
 
         for (idx, (label, key_str, act)) in binds.iter().enumerate() {
-            let col = idx % 3;
-            let row = idx / 3;
-            let bx = sp_x + 14.0 + (col as f32) * 180.0;
+            let col = idx % 4;
+            let row = idx / 4;
+            let bx = sp_x + 14.0 + (col as f32) * 135.0;
             let by = r3y + 18.0 + (row as f32) * 32.0;
-            let bw = 172.0;
+            let bw = 128.0;
             let bh = 26.0;
             let is_rebinding = rebinding == Some(*act);
 
@@ -1565,13 +1735,15 @@ pub(crate) fn tooltip_for_action(
 ) -> Option<String> {
     match action {
         HudAction::ToggleMode => Some(format!("Draw / Pass ({})", shortcuts.toggle_passthrough)),
-        HudAction::SelectTool(Tool::Pen) => Some("Pen (1)".into()),
-        HudAction::SelectTool(Tool::Highlighter) => Some("Highlighter (2)".into()),
-        HudAction::SelectTool(Tool::Arrow) => Some("Arrow (3)".into()),
-        HudAction::SelectTool(Tool::Line) => Some("Line (4)".into()),
-        HudAction::SelectTool(Tool::Rect) => Some("Rectangle (5)".into()),
-        HudAction::SelectTool(Tool::Circle) => Some("Circle (6)".into()),
-        HudAction::SelectTool(Tool::Eraser) => Some("Eraser (7)".into()),
+        HudAction::SelectTool(Tool::Pen) => Some(format!("Pen ({})", shortcuts.tool_pen)),
+        HudAction::SelectTool(Tool::Highlighter) => {
+            Some(format!("Highlighter ({})", shortcuts.tool_highlighter))
+        }
+        HudAction::SelectTool(Tool::Arrow) => Some(format!("Arrow ({})", shortcuts.tool_arrow)),
+        HudAction::SelectTool(Tool::Line) => Some(format!("Line ({})", shortcuts.tool_line)),
+        HudAction::SelectTool(Tool::Rect) => Some(format!("Rectangle ({})", shortcuts.tool_rect)),
+        HudAction::SelectTool(Tool::Circle) => Some(format!("Circle ({})", shortcuts.tool_circle)),
+        HudAction::SelectTool(Tool::Eraser) => Some(format!("Eraser ({})", shortcuts.tool_eraser)),
         HudAction::SelectColor(idx) => Some(format!("Color {}", idx + 1)),
         HudAction::Undo => Some(format!("Undo ({})", shortcuts.undo)),
         HudAction::Clear => Some(format!("Clear ({})", shortcuts.clear)),
@@ -2383,10 +2555,22 @@ impl PointerHandler for LosaApp {
                                 self.needs_redraw = true;
                             }
                         }
-                    } else if button == BTN_RIGHT {
-                        if self.canvas.undo() {
-                            self.committed_dirty = true;
-                            self.needs_redraw = true;
+                    } else if button != BTN_LEFT && button != BTN_TOUCH {
+                        if let Some(btn_name) = mouse_button_to_name(button) {
+                            let full = with_modifiers_prefix(&btn_name, self.modifiers);
+                            if let Some(target) = self.rebinding {
+                                self.finish_rebind(target, full);
+                                continue;
+                            }
+                            if self.apply_shortcut_name(&full, qh) {
+                                continue;
+                            }
+                        }
+                        if button == BTN_RIGHT {
+                            if self.canvas.undo() {
+                                self.committed_dirty = true;
+                                self.needs_redraw = true;
+                            }
                         }
                     }
                 }
@@ -2458,137 +2642,27 @@ impl KeyboardHandler for LosaApp {
                 return;
             }
             if let Some(key_name) = format_shortcut_event(&event, self.modifiers) {
-                self.rebinding = None;
-                match target_action {
-                    ShortcutAction::TogglePassthrough => {
-                        self.config.shortcuts.toggle_passthrough = key_name;
-                        self.niri_global_bind_active =
-                            sync_niri_toggle_bind(&self.config.shortcuts.toggle_passthrough);
-                    }
-                    ShortcutAction::ToggleCursorDot => {
-                        self.config.shortcuts.toggle_cursor_dot = key_name;
-                    }
-                    ShortcutAction::ToggleHud => {
-                        self.config.shortcuts.toggle_hud = key_name;
-                    }
-                    ShortcutAction::OpenSettings => {
-                        self.config.shortcuts.open_settings = key_name;
-                    }
-                    ShortcutAction::Undo => self.config.shortcuts.undo = key_name,
-                    ShortcutAction::Redo => self.config.shortcuts.redo = key_name,
-                    ShortcutAction::Clear => self.config.shortcuts.clear = key_name,
-                    ShortcutAction::Quit => self.config.shortcuts.quit = key_name,
-                }
-                save_config(&self.config);
-                self.sync_keyboard_interactivity();
-                self.committed_dirty = true;
-                self.needs_redraw = true;
+                self.finish_rebind(target_action, key_name);
             }
             return;
         }
 
         if let Some(name) = format_shortcut_event(&event, self.modifiers) {
-            let sc = &self.config.shortcuts;
             let plain_escape = (event.keysym == Keysym::Escape || event.raw_code == 1)
                 && !self.modifiers.ctrl
                 && !self.modifiers.alt
                 && !self.modifiers.shift
                 && !self.modifiers.logo;
-            if name.eq_ignore_ascii_case(&sc.toggle_passthrough) || plain_escape {
+            if plain_escape {
                 self.set_passthrough(!self.passthrough, qh);
                 return;
             }
-            if name.eq_ignore_ascii_case(&sc.toggle_cursor_dot) {
-                self.config.show_cursor_dot = !self.config.show_cursor_dot;
-                save_config(&self.config);
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
-                self.needs_redraw = true;
-                return;
-            }
-            if name.eq_ignore_ascii_case(&sc.toggle_hud) {
-                self.config.hide_hud = !self.config.hide_hud;
-                save_config(&self.config);
-                self.committed_dirty = true;
-                self.needs_redraw = true;
-                return;
-            }
-            if name.eq_ignore_ascii_case(&sc.open_settings) {
-                self.settings_open = !self.settings_open;
-                self.committed_dirty = true;
-                self.needs_redraw = true;
-                return;
-            }
-            if name.eq_ignore_ascii_case(&sc.quit) {
-                self.exit = true;
-                return;
-            }
-            if name.eq_ignore_ascii_case(&sc.undo) {
-                if self.canvas.undo() {
-                    self.committed_dirty = true;
-                    self.needs_redraw = true;
-                }
-                return;
-            }
-            if name.eq_ignore_ascii_case(&sc.redo) {
-                if self.canvas.redo() {
-                    self.committed_dirty = true;
-                    self.needs_redraw = true;
-                }
-                return;
-            }
-            if name.eq_ignore_ascii_case(&sc.clear) {
-                if self.canvas.clear() {
-                    self.committed_dirty = true;
-                    self.needs_redraw = true;
-                }
+            if self.apply_shortcut_name(&name, qh) {
                 return;
             }
         }
 
         match event.keysym {
-            Keysym::_1 => {
-                self.canvas.tool = Tool::Pen;
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
-                self.needs_redraw = true;
-            }
-            Keysym::_2 => {
-                self.canvas.tool = Tool::Highlighter;
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
-                self.needs_redraw = true;
-            }
-            Keysym::_3 => {
-                self.canvas.tool = Tool::Arrow;
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
-                self.needs_redraw = true;
-            }
-            Keysym::_4 => {
-                self.canvas.tool = Tool::Line;
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
-                self.needs_redraw = true;
-            }
-            Keysym::_5 => {
-                self.canvas.tool = Tool::Rect;
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
-                self.needs_redraw = true;
-            }
-            Keysym::_6 => {
-                self.canvas.tool = Tool::Circle;
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
-                self.needs_redraw = true;
-            }
-            Keysym::_7 => {
-                self.canvas.tool = Tool::Eraser;
-                self.cursor_dirty = true;
-                self.committed_dirty = true;
-                self.needs_redraw = true;
-            }
             Keysym::bracketleft | Keysym::minus => {
                 self.canvas.width = (self.canvas.width - 1.0).clamp(1.0, 32.0);
                 self.cursor_dirty = true;
@@ -2740,8 +2814,7 @@ fn raw_code_to_name(raw_code: u32) -> Option<String> {
     Some(s.to_string())
 }
 
-fn format_shortcut_event(event: &KeyEvent, mods: Modifiers) -> Option<String> {
-    let base = raw_code_to_name(event.raw_code).or_else(|| keysym_to_name(event.keysym))?;
+fn with_modifiers_prefix(base: &str, mods: Modifiers) -> String {
     let mut out = String::new();
     if mods.ctrl {
         out.push_str("Ctrl+");
@@ -2755,8 +2828,41 @@ fn format_shortcut_event(event: &KeyEvent, mods: Modifiers) -> Option<String> {
     if mods.shift && (mods.ctrl || mods.alt || mods.logo || base.len() > 1) {
         out.push_str("Shift+");
     }
-    out.push_str(&base);
-    Some(out)
+    out.push_str(base);
+    out
+}
+
+fn mouse_button_to_name(button: u32) -> Option<String> {
+    match button {
+        0x110 | 0x14a => None, // Left click / pen tip reserved for drawing & UI
+        0x111 => Some("MouseRight".into()),
+        0x112 => Some("MouseMiddle".into()),
+        0x113 => Some("MouseSide".into()),
+        0x114 => Some("MouseExtra".into()),
+        0x115 => Some("MouseForward".into()),
+        0x116 => Some("MouseBack".into()),
+        0x117 => Some("MouseTask".into()),
+        0x118..=0x11f => Some(format!("Mouse{}", button - 0x110)),
+        _ => None,
+    }
+}
+
+fn tablet_button_to_name(button: u32) -> Option<String> {
+    match button {
+        0x110 | 0x14a => None, // Pen tip reserved for drawing & UI
+        0x111 => Some("PenRight".into()),
+        0x14b => Some("PenBtn1".into()),
+        0x14c => Some("PenBtn2".into()),
+        0x14d => Some("PenBtn3".into()),
+        _ => Some(format!("PenBtn{button:#x}")),
+    }
+}
+
+fn format_shortcut_event(event: &KeyEvent, mods: Modifiers) -> Option<String> {
+    let base = raw_code_to_name(event.raw_code)
+        .or_else(|| keysym_to_name(event.keysym))
+        .unwrap_or_else(|| format!("Key{}", event.raw_code));
+    Some(with_modifiers_prefix(&base, mods))
 }
 
 fn format_shortcut(sym: Keysym, mods: Modifiers) -> Option<String> {
@@ -3004,12 +3110,22 @@ impl Dispatch<ZwpTabletToolV2, ()> for LosaApp {
                 state: btn_state,
                 ..
             } => {
-                if matches!(btn_state, wayland_client::WEnum::Value(zwp_tablet_tool_v2::ButtonState::Pressed))
-                    && (button == BTN_RIGHT || button == 0x14b || button == 0x14c)
-                {
-                    if state.canvas.undo() {
-                        state.committed_dirty = true;
-                        state.needs_redraw = true;
+                if matches!(btn_state, wayland_client::WEnum::Value(zwp_tablet_tool_v2::ButtonState::Pressed)) {
+                    if let Some(btn_name) = tablet_button_to_name(button) {
+                        let full = with_modifiers_prefix(&btn_name, state.modifiers);
+                        if let Some(target) = state.rebinding {
+                            state.finish_rebind(target, full);
+                            return;
+                        }
+                        if state.apply_shortcut_name(&full, qh) {
+                            return;
+                        }
+                    }
+                    if button == BTN_RIGHT || button == 0x14b || button == 0x14c {
+                        if state.canvas.undo() {
+                            state.committed_dirty = true;
+                            state.needs_redraw = true;
+                        }
                     }
                 }
             }

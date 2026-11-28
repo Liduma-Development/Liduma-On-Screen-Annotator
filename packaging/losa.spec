@@ -13,7 +13,7 @@ Requires:       libxkbcommon, dbus-libs
 %description
 Losa is a fast, lightweight Linux on-screen annotator written in Rust
 for Wayland and X11 with an under-cursor dot pointer, system theme
-integration, instant whole-shape eraser, system tray, and TUI.
+integration, instant whole-shape eraser, and system tray.
 
 %install
 mkdir -p %{buildroot}%{_bindir}

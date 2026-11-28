@@ -23,6 +23,22 @@ pub struct ShortcutConfig {
     pub redo: String,
     #[serde(default = "default_clear")]
     pub clear: String,
+    #[serde(default = "default_swap_colors")]
+    pub swap_colors: String,
+    #[serde(default = "default_tool_pen")]
+    pub tool_pen: String,
+    #[serde(default = "default_tool_highlighter")]
+    pub tool_highlighter: String,
+    #[serde(default = "default_tool_arrow")]
+    pub tool_arrow: String,
+    #[serde(default = "default_tool_line")]
+    pub tool_line: String,
+    #[serde(default = "default_tool_rect")]
+    pub tool_rect: String,
+    #[serde(default = "default_tool_circle")]
+    pub tool_circle: String,
+    #[serde(default = "default_tool_eraser")]
+    pub tool_eraser: String,
     #[serde(default = "default_quit")]
     pub quit: String,
 }
@@ -34,6 +50,14 @@ fn default_open_settings() -> String { "s".into() }
 fn default_undo() -> String { "u".into() }
 fn default_redo() -> String { "r".into() }
 fn default_clear() -> String { "c".into() }
+fn default_swap_colors() -> String { "x".into() }
+fn default_tool_pen() -> String { "1".into() }
+fn default_tool_highlighter() -> String { "2".into() }
+fn default_tool_arrow() -> String { "3".into() }
+fn default_tool_line() -> String { "4".into() }
+fn default_tool_rect() -> String { "5".into() }
+fn default_tool_circle() -> String { "6".into() }
+fn default_tool_eraser() -> String { "7".into() }
 fn default_quit() -> String { "q".into() }
 
 impl Default for ShortcutConfig {
@@ -46,6 +70,14 @@ impl Default for ShortcutConfig {
             undo: default_undo(),
             redo: default_redo(),
             clear: default_clear(),
+            swap_colors: default_swap_colors(),
+            tool_pen: default_tool_pen(),
+            tool_highlighter: default_tool_highlighter(),
+            tool_arrow: default_tool_arrow(),
+            tool_line: default_tool_line(),
+            tool_rect: default_tool_rect(),
+            tool_circle: default_tool_circle(),
+            tool_eraser: default_tool_eraser(),
             quit: default_quit(),
         }
     }

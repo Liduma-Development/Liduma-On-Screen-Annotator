@@ -11,6 +11,17 @@ It provides:
 
 ## Changelog
 
+### 2026-11-28 — `v0.1.1`: Removed TUI, Fully Customizable Tool Shortcuts (1–7), & Updated README
+- Removed `src/tui.rs`, `ratatui`/`crossterm` dependencies from `Cargo.toml`, `losa tui` subcommand from `src/main.rs`, and `Open TUI Controller` from `src/tray.rs`.
+- Made all 16 shortcuts customizable in `ShortcutConfig` (`src/config.rs`), `draw_hud_into` Settings 4x4 grid + `press_key` (`src/overlay.rs`), and `KeyPress` (`src/x11_overlay.rs`), including `tool_pen`..`tool_eraser` (`1`–`7`), `redo`, `swap_colors`, and `quit`, plus dynamic tool tooltips.
+- Added binding and trigger support for mouse extra buttons (`mouse_button_to_name`, `MouseRight`, `MouseMiddle`, `MouseSide`, `MouseExtra`, `MouseBack`, `MouseForward`) and digital pen barrel buttons (`tablet_button_to_name`, `PenBtn1`–`PenBtn3`, `PenRight`), plus any keyboard keycode fallback (`Key{raw_code}`), unified via `finish_rebind` and `apply_shortcut_name` (`src/overlay.rs` & `src/x11_overlay.rs`).
+- Rewrote `README.md` with up-to-date features, multi-arch installation, customizable shortcuts table, vibecoded note, and a GPL-3.0 license preview.
+
+### 2026-11-28 — `v0.1.1`: Explicit `SAVE COLOR` Button & `Swap 1/2` Color Shortcut (`x`)
+- Added an explicit `SAVE COLOR` button (`HudAction::SavePickedColor` in `src/overlay.rs` and `src/x11_overlay.rs`) next to the Photoshop color picker's hex preview to persist the picked color to the active palette slot (`~/.config/losa/config.json`).
+- Added `swap_colors` shortcut (default `x`, `ShortcutAction::SwapColors` in `src/config.rs`, `src/overlay.rs`, and `src/x11_overlay.rs`) to toggle between the 1st and 2nd palette colors, and exposed it in Settings as `Swap 1/2`.
+- Bumped package version to `0.1.1` in `Cargo.toml` for release `v0.1.1`.
+
 ### 2026-11-28 — Switched License to GPL-3.0
 - Replaced `LICENSE` with the GNU General Public License v3.0 (`GPL-3.0-only`) and updated `Cargo.toml`, `packaging/losa.spec`, and `README.md`.
 

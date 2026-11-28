@@ -4,7 +4,6 @@ mod ipc;
 mod overlay;
 mod theme;
 mod tray;
-mod tui;
 mod x11_overlay;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -22,7 +21,7 @@ enum Backend {
 #[command(
     name = "losa",
     version,
-    about = "Losa (Liduma On Screen Annotator) — Fast Linux on-screen annotator (Wayland & X11) with macOS-style dot pointer and TUI"
+    about = "Losa (Liduma On Screen Annotator) — Fast Linux on-screen annotator (Wayland & X11) with macOS-style dot pointer"
 )]
 struct Cli {
     /// Display backend to use when launching the overlay
@@ -37,11 +36,11 @@ struct Cli {
     #[arg(long)]
     wayland: bool,
 
-    /// Force Dark UI theme for HUD and TUI
+    /// Force Dark UI theme for HUD
     #[arg(long)]
     dark: bool,
 
-    /// Force Light UI theme for HUD and TUI
+    /// Force Light UI theme for HUD
     #[arg(long)]
     light: bool,
 
@@ -51,8 +50,6 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Launch the interactive TUI controller and scratchpad
-    Tui,
     /// Toggle between Draw mode and Click-Through (Passthrough) mode
     Toggle,
     /// Undo the last stroke on the running overlay
@@ -80,7 +77,6 @@ fn main() {
 
     let result = match cli.command {
         None => run_selected_overlay(&cli, theme_override),
-        Some(Commands::Tui) => tui::run_tui(theme_override),
         Some(Commands::Toggle) => run_ipc_cmd(IpcCommand::TogglePassthrough),
         Some(Commands::Undo) => run_ipc_cmd(IpcCommand::Undo),
         Some(Commands::Redo) => run_ipc_cmd(IpcCommand::Redo),

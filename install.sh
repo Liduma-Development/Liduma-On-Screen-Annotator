@@ -167,7 +167,7 @@ install_binary() {
 
   echo ""
   echo "Losa installed successfully at: $INSTALLED_PATH"
-  echo "Run 'losa' (overlay), 'losa --x11' (X11), or 'losa tui' (TUI)."
+  echo "Run 'losa' (overlay) or 'losa --x11' (X11)."
 }
 
 if [ "$SKIP_DEPS" = false ]; then

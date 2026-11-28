@@ -754,19 +754,59 @@ impl X11App {
                             }
                         }
                     }
-                    3 => {
-                        if self.canvas.undo() {
-                            self.committed_dirty = true;
-                            self.needs_redraw = true;
-                        }
-                    }
                     4 if !self.passthrough => {
                         self.canvas.width = (self.canvas.width + 1.0).clamp(1.0, 32.0);
-                                    self.needs_redraw = true;
+                        self.needs_redraw = true;
                     }
                     5 if !self.passthrough => {
                         self.canvas.width = (self.canvas.width - 1.0).clamp(1.0, 32.0);
-                                    self.needs_redraw = true;
+                        self.needs_redraw = true;
+                    }
+                    btn if btn >= 2 && btn != 4 && btn != 5 && btn != 6 && btn != 7 => {
+                        let btn_name = match btn {
+                            2 => "MouseMiddle".to_string(),
+                            3 => "MouseRight".to_string(),
+                            8 => "MouseBack".to_string(),
+                            9 => "MouseForward".to_string(),
+                            _ => format!("Mouse{btn}"),
+                        };
+                        if let Some(target) = self.rebinding {
+                            self.rebinding = None;
+                            match target {
+                                ShortcutAction::TogglePassthrough => self.config.shortcuts.toggle_passthrough = btn_name,
+                                ShortcutAction::ToggleCursorDot => self.config.shortcuts.toggle_cursor_dot = btn_name,
+                                ShortcutAction::ToggleHud => self.config.shortcuts.toggle_hud = btn_name,
+                                ShortcutAction::OpenSettings => self.config.shortcuts.open_settings = btn_name,
+                                ShortcutAction::Undo => self.config.shortcuts.undo = btn_name,
+                                ShortcutAction::Redo => self.config.shortcuts.redo = btn_name,
+                                ShortcutAction::Clear => self.config.shortcuts.clear = btn_name,
+                                ShortcutAction::SwapColors => self.config.shortcuts.swap_colors = btn_name,
+                                ShortcutAction::ToolPen => self.config.shortcuts.tool_pen = btn_name,
+                                ShortcutAction::ToolHighlighter => self.config.shortcuts.tool_highlighter = btn_name,
+                                ShortcutAction::ToolArrow => self.config.shortcuts.tool_arrow = btn_name,
+                                ShortcutAction::ToolLine => self.config.shortcuts.tool_line = btn_name,
+                                ShortcutAction::ToolRect => self.config.shortcuts.tool_rect = btn_name,
+                                ShortcutAction::ToolCircle => self.config.shortcuts.tool_circle = btn_name,
+                                ShortcutAction::ToolEraser => self.config.shortcuts.tool_eraser = btn_name,
+                                ShortcutAction::Quit => self.config.shortcuts.quit = btn_name,
+                            }
+                            save_config(&self.config);
+                            if self.passthrough {
+                                let _ = self.conn.ungrab_keyboard(x11rb::CURRENT_TIME);
+                            }
+                            self.committed_dirty = true;
+                            self.needs_redraw = true;
+                            return;
+                        }
+                        let sc = &self.config.shortcuts;
+                        if btn_name.eq_ignore_ascii_case(&sc.toggle_passthrough) {
+                            self.set_passthrough(!self.passthrough);
+                        } else if btn == 3 {
+                            if self.canvas.undo() {
+                                self.committed_dirty = true;
+                                self.needs_redraw = true;
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -842,6 +882,16 @@ impl X11App {
                             ShortcutAction::Undo => self.config.shortcuts.undo = key_name,
                             ShortcutAction::Redo => self.config.shortcuts.redo = key_name,
                             ShortcutAction::Clear => self.config.shortcuts.clear = key_name,
+                            ShortcutAction::SwapColors => self.config.shortcuts.swap_colors = key_name,
+                            ShortcutAction::ToolPen => self.config.shortcuts.tool_pen = key_name,
+                            ShortcutAction::ToolHighlighter => {
+                                self.config.shortcuts.tool_highlighter = key_name;
+                            }
+                            ShortcutAction::ToolArrow => self.config.shortcuts.tool_arrow = key_name,
+                            ShortcutAction::ToolLine => self.config.shortcuts.tool_line = key_name,
+                            ShortcutAction::ToolRect => self.config.shortcuts.tool_rect = key_name,
+                            ShortcutAction::ToolCircle => self.config.shortcuts.tool_circle = key_name,
+                            ShortcutAction::ToolEraser => self.config.shortcuts.tool_eraser = key_name,
                             ShortcutAction::Quit => self.config.shortcuts.quit = key_name,
                         }
                         save_config(&self.config);
@@ -902,18 +952,37 @@ impl X11App {
                         }
                         return;
                     }
+                    if name.eq_ignore_ascii_case(&sc.swap_colors) {
+                        let next_slot = if self.selected_color_slot == 0 { 1 } else { 0 };
+                        if let Some(&c) = self.theme.palette.get(next_slot) {
+                            self.selected_color_slot = next_slot;
+                            self.canvas.color = c;
+                            self.committed_dirty = true;
+                            self.needs_redraw = true;
+                        }
+                        return;
+                    }
+                    let tool_match = [
+                        (&sc.tool_pen, Tool::Pen),
+                        (&sc.tool_highlighter, Tool::Highlighter),
+                        (&sc.tool_arrow, Tool::Arrow),
+                        (&sc.tool_line, Tool::Line),
+                        (&sc.tool_rect, Tool::Rect),
+                        (&sc.tool_circle, Tool::Circle),
+                        (&sc.tool_eraser, Tool::Eraser),
+                    ]
+                    .into_iter()
+                    .find(|(bind, _)| name.eq_ignore_ascii_case(bind))
+                    .map(|(_, tool)| tool);
+                    if let Some(tool) = tool_match {
+                        self.select_tool(tool);
+                        return;
+                    }
                 }
 
                 // Standard evdev keycodes (+8 offset in X11)
                 match e.detail {
-                    9 | 23 => self.set_passthrough(!self.passthrough), // Esc, Tab
-                    10 => self.select_tool(Tool::Pen),                  // 1
-                    11 => self.select_tool(Tool::Highlighter),          // 2
-                    12 => self.select_tool(Tool::Arrow),                // 3
-                    13 => self.select_tool(Tool::Line),                 // 4
-                    14 => self.select_tool(Tool::Rect),                 // 5
-                    15 => self.select_tool(Tool::Circle),               // 6
-                    16 => self.select_tool(Tool::Eraser),               // 7
+                    9 => self.set_passthrough(!self.passthrough), // Esc
                     34 | 20 => {
                         self.canvas.width = (self.canvas.width - 1.0).clamp(1.0, 32.0);
                         self.needs_redraw = true;
@@ -1025,6 +1094,22 @@ impl X11App {
                     self.needs_redraw = true;
                 }
             }
+            HudAction::SavePickedColor => {
+                let slot = self.selected_color_slot.min(5);
+                if slot < self.theme.palette.len() {
+                    self.theme.palette[slot] = self.canvas.color;
+                    self.config.custom_palette = self
+                        .theme
+                        .palette
+                        .iter()
+                        .take(6)
+                        .map(|&c| rgba_to_hex(c))
+                        .collect();
+                    save_config(&self.config);
+                    self.committed_dirty = true;
+                    self.needs_redraw = true;
+                }
+            }
             HudAction::SetCustomAccent(opt_rgba) => {
                 self.config.custom_accent = opt_rgba.map(rgba_to_hex);
                 self.theme = Theme::detect_with_mode(self.theme.mode);
@@ -1108,6 +1193,16 @@ fn x11_keycode_to_shortcut(code: u8, state: u16) -> Option<String> {
         114 => "Right",
         111 => "Up",
         116 => "Down",
+        10 => "1",
+        11 => "2",
+        12 => "3",
+        13 => "4",
+        14 => "5",
+        15 => "6",
+        16 => "7",
+        17 => "8",
+        18 => "9",
+        19 => "0",
         24 => "q",
         25 => "w",
         26 => "e",
