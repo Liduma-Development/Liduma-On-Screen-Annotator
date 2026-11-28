@@ -1127,6 +1127,16 @@ impl X11App {
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
+            HudAction::ResetShortcuts => {
+                self.config.shortcuts = crate::config::ShortcutConfig::default();
+                self.rebinding = None;
+                if self.passthrough {
+                    let _ = self.conn.ungrab_keyboard(x11rb::CURRENT_TIME);
+                }
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
             HudAction::StartRebind(action) => {
                 self.rebinding = if self.rebinding == Some(action) {
                     None

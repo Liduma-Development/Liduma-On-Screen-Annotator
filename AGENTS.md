@@ -14,6 +14,7 @@ It provides:
 ### 2026-11-28 — Removed `SAVE COLOR` Button & Added Button Hover/Click Effects
 - Removed the redundant `SAVE COLOR` button (`HudAction::SavePickedColor`) from Settings since picking a color in the Photoshop-style picker already persists immediately.
 - Added visual hover and click/press effects (`hover_btn_idx`, `pressed_btn_idx`, `pointer_down` in `draw_hud_into`, `src/overlay.rs` & `src/x11_overlay.rs`) across all HUD and Settings buttons and circular color swatches.
+- Added a `RESET` button for shortcuts (`HudAction::ResetShortcuts` in `src/overlay.rs` & `src/x11_overlay.rs`) in Settings to restore all 16 shortcuts to their defaults (and re-sync Niri global bind).
 
 ### 2026-11-28 — `v0.1.1`: Removed TUI, Fully Customizable Tool Shortcuts (1–7), & Updated README
 - Removed `src/tui.rs`, `ratatui`/`crossterm` dependencies from `Cargo.toml`, `losa tui` subcommand from `src/main.rs`, and `Open TUI Controller` from `src/tray.rs`.

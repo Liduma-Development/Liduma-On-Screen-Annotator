@@ -104,6 +104,7 @@ pub(crate) enum HudAction {
     SetCustomAccent(Option<Rgba>),
     UsePickerAsAccent,
     ResetPalette,
+    ResetShortcuts,
     StartRebind(ShortcutAction),
     WidthDown,
     WidthUp,
@@ -1118,6 +1119,16 @@ impl LosaApp {
                 self.committed_dirty = true;
                 self.needs_redraw = true;
             }
+            HudAction::ResetShortcuts => {
+                self.config.shortcuts = crate::config::ShortcutConfig::default();
+                self.rebinding = None;
+                self.niri_global_bind_active =
+                    sync_niri_toggle_bind(&self.config.shortcuts.toggle_passthrough);
+                self.sync_keyboard_interactivity();
+                save_config(&self.config);
+                self.committed_dirty = true;
+                self.needs_redraw = true;
+            }
             HudAction::StartRebind(action) => {
                 self.rebinding = if self.rebinding == Some(action) {
                     None
@@ -1598,6 +1609,17 @@ pub(crate) fn draw_hud_into(
             10.5,
             theme.text_muted,
         );
+        let rst_sc_x = sp_x + sp_w - 72.0;
+        fill_rounded_rect(pixmap, rst_sc_x, r3y - 4.0, 58.0, 19.0, 5.0, theme.surface);
+        stroke_rounded_rect(pixmap, rst_sc_x, r3y - 4.0, 58.0, 19.0, 5.0, 1.0, theme.border);
+        draw_hud_text(pixmap, "RESET", rst_sc_x + 10.0, r3y + 0.5, 10.0, theme.text);
+        hud_buttons.push(HudButton {
+            x: rst_sc_x,
+            y: r3y - 4.0,
+            w: 58.0,
+            h: 19.0,
+            action: HudAction::ResetShortcuts,
+        });
 
         let binds: [(&str, &str, ShortcutAction); 16] = [
             ("Pass", &shortcuts.toggle_passthrough, ShortcutAction::TogglePassthrough),
