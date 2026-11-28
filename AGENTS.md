@@ -11,6 +11,10 @@ It provides:
 
 ## Changelog
 
+### 2026-11-28 — Hardware Cursor Plane Optimization (Zero Hover CPU / Niri Fix)
+- Moved the arrow + under-tip colored dot (and eraser ring) onto the Wayland hardware cursor surface (`render_dot_cursor` in `src/canvas.rs` + `wl_pointer.set_cursor` in `src/overlay.rs`) so hovering/moving the mouse never triggers full-screen `wl_shm` redraws or 4.2 MB buffer copies on low-end CPUs/GPUs (Pentium G2020 / Radeon HD 5000 on Niri).
+- Full-screen overlay now only redraws during actual strokes, eraser trails, or HUD interactions.
+
 ### 2026-11-27 — `Ctrl+Key` / Modifier Shortcut Rebinding & Wayland Keyboard Focus Fix
 - Fixed `keysym_to_name` / `format_shortcut` (`src/overlay.rs`) to resolve raw XKB keysyms + `Ctrl+` / `Alt+` / `Shift+` modifiers (so `Ctrl+a`, `Ctrl+Shift+z`, `F1`–`F12`, etc. can be rebound and matched instead of being dropped as control characters).
 - Ignored standalone modifier key presses (`Shift_L/R`, `Control_L/R`, `Alt_L/R`, `Super_L/R`) during shortcut rebinding.

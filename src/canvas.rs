@@ -645,73 +645,92 @@ pub fn indicator_bounds(
     }
 }
 
-/// Render a macOS-style draw pointer dot (centered in a square Pixmap) for the cursor surface.
-/// Returns a premultiplied ARGB8888-ready `Pixmap` of size `size x size`.
+/// Render a hardware cursor (48x48) with the exact-diameter colored dot (or eraser ring)
+/// centered at the hotspot AND a crisp arrow cursor on top so both are visible at 0% CPU.
 pub fn render_dot_cursor(size: u32, color: Rgba, brush_width: f32, tool: Tool) -> Pixmap {
     let mut pixmap = Pixmap::new(size, size).expect("cursor pixmap");
     let center = size as f32 / 2.0;
 
-    // Radius reflects brush size, clamped so it's always crisp and visible
-    let base_r = match tool {
-        Tool::Highlighter => (brush_width * 1.1).clamp(6.0, (size as f32 / 2.0) - 4.0),
-        Tool::Eraser => (brush_width * 1.2).clamp(7.0, (size as f32 / 2.0) - 4.0),
-        _ => (brush_width * 0.75).clamp(4.0, (size as f32 / 2.0) - 4.0),
+    // 1. Draw the under-tip dot (exact line diameter) or eraser ring centered at hotspot
+    let r = match tool {
+        Tool::Highlighter => (brush_width * 1.6).max(6.0),
+        Tool::Eraser => (brush_width * 1.5).clamp(10.0, center - 3.0),
+        _ => (brush_width * 0.5).clamp(2.5, center - 3.0),
     };
 
-    // Subtle dark outer halo for contrast on bright backgrounds
-    let mut halo_paint = Paint::default();
-    halo_paint.anti_alias = true;
-    halo_paint.set_color(Color::from_rgba8(0, 0, 0, 140));
-    if let Some(circle) = PathBuilder::from_circle(center, center, base_r + 2.0) {
-        pixmap.fill_path(
-            &circle,
-            &halo_paint,
-            tiny_skia::FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
-    }
-
-    // Crisp white ring
-    let mut ring_paint = Paint::default();
-    ring_paint.anti_alias = true;
-    ring_paint.set_color(Color::from_rgba8(255, 255, 255, 235));
-    if let Some(circle) = PathBuilder::from_circle(center, center, base_r + 1.0) {
-        pixmap.fill_path(
-            &circle,
-            &ring_paint,
-            tiny_skia::FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
-    }
-
-    // Inner colored dot (or hollow ring for eraser)
-    let mut dot_paint = Paint::default();
-    dot_paint.anti_alias = true;
     if tool == Tool::Eraser {
-        dot_paint.set_color(Color::from_rgba8(30, 30, 34, 220));
+        if let Some(c) = PathBuilder::from_circle(center, center, r) {
+            let mut p = Paint::default();
+            p.anti_alias = true;
+            p.set_color(Color::from_rgba8(20, 20, 24, 160));
+            let s = SkiaStroke {
+                width: 2.5,
+                ..SkiaStroke::default()
+            };
+            pixmap.stroke_path(&c, &p, &s, Transform::identity(), None);
+
+            p.set_color(Color::from_rgba8(255, 255, 255, 225));
+            let s_in = SkiaStroke {
+                width: 1.2,
+                ..SkiaStroke::default()
+            };
+            pixmap.stroke_path(&c, &p, &s_in, Transform::identity(), None);
+        }
     } else {
-        dot_paint.set_color(to_skia_color(color, 0.95));
-    }
-    if let Some(circle) = PathBuilder::from_circle(center, center, (base_r - 1.0).max(2.5)) {
-        pixmap.fill_path(
-            &circle,
-            &dot_paint,
-            tiny_skia::FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
+        if let Some(halo) = PathBuilder::from_circle(center, center, r + 0.8) {
+            let mut p = Paint::default();
+            p.anti_alias = true;
+            p.set_color(Color::from_rgba8(0, 0, 0, 110));
+            pixmap.fill_path(
+                &halo,
+                &p,
+                tiny_skia::FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+        if let Some(dot) = PathBuilder::from_circle(center, center, r) {
+            let mut p = Paint::default();
+            p.anti_alias = true;
+            p.set_color(to_skia_color(color, 0.95));
+            pixmap.fill_path(
+                &dot,
+                &p,
+                tiny_skia::FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
     }
 
-    // Tiny center pinpoint dot for surgical precision
-    let mut pin_paint = Paint::default();
-    pin_paint.anti_alias = true;
-    pin_paint.set_color(Color::from_rgba8(255, 255, 255, 230));
-    if let Some(pin) = PathBuilder::from_circle(center, center, 1.3) {
+    // 2. Draw crisp classic arrow cursor on top with its tip at (center, center)
+    let mut pb = PathBuilder::new();
+    pb.move_to(center, center);
+    pb.line_to(center, center + 15.5);
+    pb.line_to(center + 3.8, center + 12.0);
+    pb.line_to(center + 6.8, center + 17.8);
+    pb.line_to(center + 9.0, center + 16.7);
+    pb.line_to(center + 6.0, center + 11.0);
+    pb.line_to(center + 11.0, center + 10.8);
+    pb.close();
+
+    if let Some(arrow_path) = pb.finish() {
+        let mut outline = Paint::default();
+        outline.anti_alias = true;
+        outline.set_color(Color::from_rgba8(18, 18, 22, 240));
+        let stroke = SkiaStroke {
+            width: 2.0,
+            line_join: LineJoin::Round,
+            ..SkiaStroke::default()
+        };
+        pixmap.stroke_path(&arrow_path, &outline, &stroke, Transform::identity(), None);
+
+        let mut fill = Paint::default();
+        fill.anti_alias = true;
+        fill.set_color(Color::from_rgba8(255, 255, 255, 250));
         pixmap.fill_path(
-            &pin,
-            &pin_paint,
+            &arrow_path,
+            &fill,
             tiny_skia::FillRule::Winding,
             Transform::identity(),
             None,
