@@ -1155,7 +1155,7 @@ pub(crate) fn draw_hud_into(
         for &pcol in &presets {
             fill_circle(pixmap, px + 10.0, r2_sw_y + 10.0, 10.0, pcol);
             if pcol == active_color {
-                stroke_circle(pixmap, px + 10.0, r2_sw_y + 10.0, 11.5, 1.5, [255, 255, 255, 230]);
+                stroke_circle(pixmap, px + 10.0, r2_sw_y + 10.0, 11.5, 1.8, theme.text);
             }
             hud_buttons.push(HudButton {
                 x: px - 1.0,
@@ -1215,9 +1215,16 @@ pub(crate) fn draw_hud_into(
                 6.0,
                 if is_rebinding { theme.accent_soft } else { theme.surface },
             );
-            if is_rebinding {
-                stroke_rounded_rect(pixmap, bx, by, bw, bh, 6.0, 1.3, theme.accent);
-            }
+            stroke_rounded_rect(
+                pixmap,
+                bx,
+                by,
+                bw,
+                bh,
+                6.0,
+                1.0,
+                if is_rebinding { theme.accent } else { theme.border },
+            );
             let text = if is_rebinding {
                 format!("{label}: ...")
             } else {
