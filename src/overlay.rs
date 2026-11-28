@@ -2062,7 +2062,12 @@ impl KeyboardHandler for LosaApp {
 
         if let Some(name) = format_shortcut(event.keysym, self.modifiers) {
             let sc = &self.config.shortcuts;
-            if name.eq_ignore_ascii_case(&sc.toggle_passthrough) || event.keysym == Keysym::Escape {
+            let plain_escape = event.keysym == Keysym::Escape
+                && !self.modifiers.ctrl
+                && !self.modifiers.alt
+                && !self.modifiers.shift
+                && !self.modifiers.logo;
+            if name.eq_ignore_ascii_case(&sc.toggle_passthrough) || plain_escape {
                 self.set_passthrough(!self.passthrough, qh);
                 return;
             }
@@ -2245,7 +2250,10 @@ fn format_shortcut(sym: Keysym, mods: Modifiers) -> Option<String> {
     if mods.alt {
         out.push_str("Alt+");
     }
-    if mods.shift && base.len() > 1 {
+    if mods.logo {
+        out.push_str("Super+");
+    }
+    if mods.shift && (mods.ctrl || mods.alt || mods.logo || base.len() > 1) {
         out.push_str("Shift+");
     }
     out.push_str(&base);
@@ -2489,5 +2497,55 @@ impl Dispatch<ZwpTabletToolV2, ()> for LosaApp {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_shortcut;
+    use smithay_client_toolkit::seat::keyboard::{Keysym, Modifiers};
+
+    #[test]
+    fn format_shortcut_preserves_shift_and_super_with_letters() {
+        let ctrl_shift = Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_shortcut(Keysym::A, ctrl_shift).as_deref(),
+            Some("Ctrl+Shift+a")
+        );
+
+        let super_shift = Modifiers {
+            logo: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_shortcut(Keysym::a, super_shift).as_deref(),
+            Some("Super+Shift+a")
+        );
+
+        let all_mods = Modifiers {
+            ctrl: true,
+            alt: true,
+            logo: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_shortcut(Keysym::A, all_mods).as_deref(),
+            Some("Ctrl+Alt+Super+Shift+a")
+        );
+
+        let plain_shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_shortcut(Keysym::question, plain_shift).as_deref(),
+            Some("?")
+        );
     }
 }

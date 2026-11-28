@@ -11,6 +11,11 @@ It provides:
 
 ## Changelog
 
+### 2026-11-28 — Multi-Arch Release Packages (`.deb`, `.rpm`, `.tar.gz`) & Full Modifier Shortcuts (`Ctrl+Shift+A`, `Super+`)
+- Expanded `.github/workflows/release.yml`, `packaging/build-packages.sh`, and `packaging/losa.spec` to build `.tar.gz`, `.deb`, and `.rpm` packages across 4 Linux architectures: `x86_64`/`amd64`, `i686`/`i386` (32-bit x86), `aarch64`/`arm64`, and `armv7hl`/`armhf` (32-bit ARM), and upload all artifacts to the GitHub Release / Pre-release.
+- Fixed `format_shortcut` (`src/overlay.rs`) and `x11_keycode_to_shortcut` (`src/x11_overlay.rs`) to preserve `Shift+` when combined with `Ctrl`, `Alt`, or `Super` (fixing shortcuts like `Ctrl+Shift+a`), added `Super+` (`mods.logo` / `Mod4Mask`) support, and restricted the `Escape` fallback in `press_key` (`src/overlay.rs`) to unmodified `Escape`.
+- Added unit test `format_shortcut_preserves_shift_and_super_with_letters` in `src/overlay.rs`.
+
 ### 2026-11-28 — System Cursor Composition, Digital Pen (`zwp_tablet_v2`), Multi-Font, Deep System Theme, & Hide-on-Passthrough
 - Updated `render_dot_cursor` (`src/canvas.rs`) to load the user's active system cursor theme via `xcursor` (`XCURSOR_THEME`, `gsettings`, `kdeglobals`, `~/.icons/default`) and composite it over the exact-diameter colored dot on the hardware cursor plane.
 - Added native `zwp_tablet_manager_v2` / `zwp_tablet_tool_v2` support + `BTN_TOUCH` (`0x14a`) handling in `src/overlay.rs` so digital pens/tablets click, draw, erase, and undo natively.

@@ -9,30 +9,113 @@ permissions:
   contents: write
 
 jobs:
-  build-linux-packages:
-    runs-on: ubuntu-latest
+  build-packages:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86_64
+            runner: ubuntu-latest
+            cargo_target: x86_64-unknown-linux-gnu
+            tar_arch: x86_64
+            deb_arch: amd64
+            rpm_arch: x86_64
+            cross_arch: ""
+          - name: i686
+            runner: ubuntu-latest
+            cargo_target: i686-unknown-linux-gnu
+            tar_arch: i686
+            deb_arch: i386
+            rpm_arch: i686
+            cross_arch: i386
+          - name: aarch64
+            runner: ubuntu-24.04-arm
+            cargo_target: aarch64-unknown-linux-gnu
+            tar_arch: aarch64
+            deb_arch: arm64
+            rpm_arch: aarch64
+            cross_arch: ""
+          - name: armv7
+            runner: ubuntu-24.04-arm
+            cargo_target: armv7-unknown-linux-gnueabihf
+            tar_arch: armv7hl
+            deb_arch: armhf
+            rpm_arch: armv7hl
+            cross_arch: armhf
+
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Install system dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libxkbcommon-dev libwayland-dev \
-            libx11-dev libdbus-1-dev rpm dpkg-dev
+          if [ "${{ matrix.cross_arch }}" = "i386" ]; then
+            sudo dpkg --add-architecture i386
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends \
+              build-essential gcc-i686-linux-gnu pkg-config rpm dpkg-dev \
+              libxkbcommon-dev:i386 libwayland-dev:i386 libx11-dev:i386 libdbus-1-dev:i386
+          elif [ "${{ matrix.cross_arch }}" = "armhf" ]; then
+            sudo dpkg --add-architecture armhf
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends \
+              build-essential gcc-arm-linux-gnueabihf pkg-config rpm dpkg-dev \
+              libxkbcommon-dev:armhf libwayland-dev:armhf libx11-dev:armhf libdbus-1-dev:armhf
+          else
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends \
+              build-essential pkg-config libxkbcommon-dev libwayland-dev \
+              libx11-dev libdbus-1-dev rpm dpkg-dev
+          fi
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.cargo_target }}
 
       - name: Build release binary
-        run: cargo build --release
+        run: |
+          if [ "${{ matrix.cross_arch }}" = "i386" ]; then
+            export PKG_CONFIG_ALLOW_CROSS=1
+            export PKG_CONFIG_PATH=/usr/lib/i386-linux-gnu/pkgconfig
+            export CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_LINKER=i686-linux-gnu-gcc
+          elif [ "${{ matrix.cross_arch }}" = "armhf" ]; then
+            export PKG_CONFIG_ALLOW_CROSS=1
+            export PKG_CONFIG_PATH=/usr/lib/arm-linux-gnueabihf/pkgconfig
+            export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
+          fi
+          cargo build --release --target "${{ matrix.cargo_target }}"
 
       - name: Build .tar.gz, .deb, and .rpm packages
+        env:
+          CARGO_TARGET: ${{ matrix.cargo_target }}
+          TAR_ARCH: ${{ matrix.tar_arch }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+          RPM_ARCH: ${{ matrix.rpm_arch }}
         run: |
           TAG="${GITHUB_REF_NAME}"
           VERSION="${TAG#v}"
           chmod +x packaging/build-packages.sh
           ./packaging/build-packages.sh "$VERSION"
+
+      - name: Upload package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.name }}
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm
+
+  release:
+    needs: build-packages
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all package artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
 
       - name: Publish GitHub Release / Pre-release
         uses: softprops/action-gh-release@v2

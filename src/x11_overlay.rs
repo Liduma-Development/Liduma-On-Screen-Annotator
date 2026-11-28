@@ -1105,6 +1105,7 @@ fn x11_keycode_to_shortcut(code: u8, state: u16) -> Option<String> {
     };
     let ctrl = (state & (1 << 2)) != 0;
     let alt = (state & (1 << 3)) != 0;
+    let super_key = (state & (1 << 6)) != 0;
     let shift = (state & 1) != 0;
     let mut out = String::new();
     if ctrl {
@@ -1113,7 +1114,10 @@ fn x11_keycode_to_shortcut(code: u8, state: u16) -> Option<String> {
     if alt {
         out.push_str("Alt+");
     }
-    if shift && base.len() > 1 {
+    if super_key {
+        out.push_str("Super+");
+    }
+    if shift && (ctrl || alt || super_key || base.len() > 1) {
         out.push_str("Shift+");
     }
     out.push_str(base);
