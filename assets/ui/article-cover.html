@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=1200, initial-scale=1.0" />
+<title>Losa Article Cover</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    width: 1200px;
+    height: 630px;
+    overflow: hidden;
+    font-family: "Vazirmatn", "Noto Sans Arabic", "Noto Sans", system-ui, sans-serif;
+    background:
+      radial-gradient(circle at 18% 22%, rgba(233, 100, 58, 0.24), transparent 46%),
+      radial-gradient(circle at 82% 78%, rgba(59, 130, 246, 0.20), transparent 48%),
+      linear-gradient(135deg, #0f1118 0%, #171b26 55%, #11141d 100%);
+    color: #f5f6fa;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 56px 68px;
+    position: relative;
+  }
+
+  /* Decorative grid */
+  .grid-bg {
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(255,255,255,0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,255,255,0.03) 1px, transparent 1px);
+    background-size: 40px 40px;
+    pointer-events: none;
+  }
+
+  .content {
+    position: relative;
+    z-index: 2;
+    max-width: 650px;
+  }
+  .brand-row {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    margin-bottom: 24px;
+  }
+  .logo {
+    width: 72px;
+    height: 72px;
+    border-radius: 18px;
+    box-shadow: 0 12px 28px rgba(233, 100, 58, 0.28);
+  }
+  .brand-name {
+    font-family: "Inter", "Noto Sans", sans-serif;
+    font-size: 28px;
+    font-weight: 800;
+    letter-spacing: -0.4px;
+    color: #e9643a;
+  }
+  .brand-sub {
+    font-family: "Inter", "Noto Sans", sans-serif;
+    font-size: 14px;
+    color: #9aa3bd;
+    margin-top: 2px;
+  }
+
+  h1 {
+    font-size: 44px;
+    font-weight: 800;
+    line-height: 1.35;
+    margin-bottom: 18px;
+    color: #ffffff;
+  }
+  .lead {
+    font-size: 20px;
+    line-height: 1.65;
+    color: #b6bac8;
+    margin-bottom: 28px;
+  }
+
+  .badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    direction: ltr;
+    justify-content: flex-end;
+  }
+  .badge {
+    padding: 8px 14px;
+    border-radius: 999px;
+    font-family: "JetBrains Mono", "Inter", monospace;
+    font-size: 13px;
+    font-weight: 600;
+    background: rgba(54, 58, 72, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #f5f6fa;
+  }
+  .badge.accent {
+    background: rgba(233, 100, 58, 0.20);
+    border-color: #e9643a;
+    color: #ff9472;
+  }
+
+  /* Right preview card */
+  .preview-stack {
+    position: relative;
+    z-index: 2;
+    width: 410px;
+    height: 430px;
+  }
+  .card {
+    position: absolute;
+    border-radius: 16px;
+    overflow: hidden;
+    border: 1.5px solid rgba(233, 100, 58, 0.65);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    background: #171b24;
+  }
+  .card-back {
+    width: 350px;
+    top: 0;
+    left: 0;
+    opacity: 0.92;
+    border-color: rgba(59, 130, 246, 0.65);
+  }
+  .card-front {
+    width: 370px;
+    bottom: 0;
+    right: 0;
+  }
+  .card img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+</style>
+</head>
+<body>
+  <div class="grid-bg"></div>
+
+  <div class="content">
+    <div class="brand-row">
+      <img class="logo" src="../losa-logo.png" alt="Losa Logo" />
+      <div>
+        <div class="brand-name">Losa</div>
+        <div class="brand-sub">Liduma On Screen Annotator</div>
+      </div>
+    </div>
+
+    <h1>حاشیه‌نویسی زنده و فوق‌سریع روی صفحه در لینوکس</h1>
+    <p class="lead">
+      ابزار متن‌باز نوشته‌شده با زبان Rust برای طراحی و نشانه‌گذاری مستقیم روی دسکتاپ Wayland و X11؛ با نشانگر نقطه‌ای سخت‌افزاری، انتخاب‌گر رنگ و کلیدهای میانبر کاملاً سفارشی.
+    </p>
+
+    <div class="badges">
+      <span class="badge accent">Rust</span>
+      <span class="badge">Wayland (zwlr_layer_shell_v1)</span>
+      <span class="badge">X11</span>
+      <span class="badge">GPL-3.0</span>
+    </div>
+  </div>
+
+  <div class="preview-stack">
+    <div class="card card-back">
+      <img src="../screenshots/settings-dark.png" alt="Settings Dark" />
+    </div>
+    <div class="card card-front">
+      <img src="../screenshots/hud-draw-dark.png" alt="HUD Overlay" />
+    </div>
+  </div>
+</body>
+</html>
