@@ -11,6 +11,14 @@ It provides:
 
 ## Changelog
 
+### 2026-12-01 — HTML UI Mockups & README Screenshots
+- Created faithful HTML/CSS/SVG mockups of Losa's UI in `assets/ui/`:
+  - `assets/ui/hud-overlay.html` — Floating HUD pill in `DRAW` mode, hover tooltip (`Pen (1)`), on-screen annotations (Bezier pen, highlighter, arrow, rectangle, circle), and hardware-composited dot cursor.
+  - `assets/ui/settings-dark.html` — Full Settings panel in Dark theme (`#E9643A` accent) with general toggles, App Color row, Photoshop-style SV + Hue color picker, 12 palette presets, and 4x4 customizable shortcuts grid.
+  - `assets/ui/settings-light.html` — Full Settings panel in Light theme with custom `#3B82F6` blue accent.
+- Captured PNG screenshots from the HTML files via headless Firefox into `assets/screenshots/` (`hud-draw-dark.png`, `settings-dark.png`, `settings-light.png`).
+- Embedded the screenshots in a new `## Screenshots` section in `README.md`.
+
 ### 2026-11-28 — Updated Logo & System Tray Icon (`Glossy Screen Annotation Icon.png`)
 - Replaced `assets/losa-logo.png` with `/home/nima/Downloads/Glossy Screen Annotation Icon.png` (1254x1254 RGBA), updating the README logo, desktop launcher icon, and embedded `StatusNotifierItem` system tray icon (`src/tray.rs`).
 

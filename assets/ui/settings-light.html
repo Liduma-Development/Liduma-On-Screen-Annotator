@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=700, initial-scale=1.0" />
+<title>Losa — Settings Panel (Light Theme + Custom Accent)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    width: 700px;
+    height: 492px;
+    overflow: hidden;
+    font-family: "Noto Sans", "Inter", system-ui, -apple-system, sans-serif;
+    background:
+      radial-gradient(circle at 20% 20%, rgba(59, 130, 246, 0.14), transparent 45%),
+      radial-gradient(circle at 80% 80%, rgba(168, 85, 247, 0.12), transparent 45%),
+      linear-gradient(135deg, #dce3ef 0%, #e9eef7 100%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding-top: 18px;
+    gap: 8px;
+    color: #181a20;
+  }
+
+  /* Floating HUD Pill */
+  .hud-pill {
+    width: 574px;
+    height: 40px;
+    border-radius: 12px;
+    background: rgba(242, 244, 248, 0.96);
+    border: 1.5px solid #3b82f6;
+    box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
+    display: flex;
+    align-items: center;
+    padding: 0 10px;
+    flex-shrink: 0;
+  }
+  .mode-btn {
+    width: 54px;
+    height: 26px;
+    border-radius: 7px;
+    background: #3b82f6;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-right: 8px;
+  }
+  .tools { display: flex; align-items: center; gap: 4px; margin-right: 8px; }
+  .tool-btn {
+    width: 28px;
+    height: 26px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.98);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .tool-btn.active {
+    background: rgba(59, 130, 246, 0.22);
+    border: 1.5px solid #3b82f6;
+  }
+  .swatches { display: flex; align-items: center; gap: 5px; margin-right: 8px; }
+  .swatch { width: 18px; height: 18px; border-radius: 50%; }
+  .swatch.selected { box-shadow: 0 0 0 2px #181a20; }
+  .actions { display: flex; align-items: center; gap: 4px; }
+  .act-btn {
+    width: 28px;
+    height: 26px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.98);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .act-btn.active {
+    background: rgba(59, 130, 246, 0.22);
+    border: 1.5px solid #3b82f6;
+  }
+  .act-btn.close {
+    width: 26px;
+    background: rgba(120, 40, 44, 0.86);
+  }
+
+  /* Settings Panel */
+  .settings-panel {
+    width: 560px;
+    height: 398px;
+    border-radius: 14px;
+    background: rgba(242, 244, 248, 0.96);
+    border: 1.5px solid #3b82f6;
+    box-shadow: 0 18px 46px rgba(15, 23, 42, 0.16);
+    padding: 10px 14px 12px;
+    position: relative;
+  }
+  .sp-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }
+  .sp-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #3b82f6;
+    letter-spacing: 0.3px;
+  }
+  .sp-close {
+    width: 24px;
+    height: 22px;
+    border-radius: 6px;
+    background: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .row1 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .btn {
+    height: 26px;
+    border-radius: 6px;
+    background: #ffffff;
+    border: 1px solid #b4baca;
+    font-size: 11px;
+    font-weight: 600;
+    color: #181a20;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 8px;
+  }
+  .btn.accent {
+    border-color: #3b82f6;
+    color: #3b82f6;
+  }
+  .w-eraser { width: 132px; justify-content: flex-start; }
+  .w-theme { width: 104px; justify-content: flex-start; }
+  .w-dot { width: 88px; justify-content: flex-start; }
+  .w-hud { width: 90px; justify-content: flex-start; }
+  .w-pm { width: 22px; padding: 0; font-size: 13px; border: none; }
+  .px-val { width: 18px; text-align: center; font-size: 11px; font-weight: 600; }
+
+  .row2 {
+    display: flex;
+    align-items: center;
+    margin-bottom: 10px;
+    height: 24px;
+  }
+  .lbl {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #606676;
+    width: 78px;
+  }
+  .btn-system {
+    width: 68px;
+    height: 24px;
+    border-radius: 6px;
+    background: #ffffff;
+    border: 1px solid #b4baca;
+    color: #181a20;
+    font-size: 10.5px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-right: 10px;
+  }
+  .acc-circles {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .acc-circle {
+    width: 19px;
+    height: 19px;
+    border-radius: 50%;
+  }
+  .acc-circle.selected {
+    box-shadow: 0 0 0 2px #181a20;
+  }
+  .btn-picker-acc {
+    margin-left: auto;
+    width: 104px;
+    height: 24px;
+    border-radius: 6px;
+    background: #ffffff;
+    border: 1px solid #b4baca;
+    color: #181a20;
+    font-size: 10px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .row3 {
+    display: flex;
+    align-items: flex-start;
+    margin-bottom: 14px;
+  }
+  .sv-box {
+    width: 112px;
+    height: 112px;
+    border-radius: 3px;
+    border: 1px solid #b4baca;
+    background:
+      linear-gradient(to top, #000000, transparent),
+      linear-gradient(to right, #ffffff, hsl(217, 100%, 50%));
+    position: relative;
+    flex-shrink: 0;
+  }
+  .sv-ring {
+    position: absolute;
+    left: 76%;
+    top: 4%;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    border: 2px solid #ffffff;
+    box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.78);
+    transform: translate(-50%, -50%);
+  }
+  .hue-bar {
+    width: 16px;
+    height: 112px;
+    margin-left: 10px;
+    border-radius: 3px;
+    border: 1px solid #b4baca;
+    background: linear-gradient(
+      to bottom,
+      #ff0000 0%,
+      #ffff00 17%,
+      #00ff00 33%,
+      #00ffff 50%,
+      #0000ff 67%,
+      #ff00ff 83%,
+      #ff0000 100%
+    );
+    position: relative;
+    flex-shrink: 0;
+  }
+  .hue-ind {
+    position: absolute;
+    left: -2px;
+    top: 66px;
+    width: 18px;
+    height: 4px;
+    border-radius: 2px;
+    border: 1.5px solid #ffffff;
+    box-shadow: 0 0 2px rgba(0,0,0,0.45);
+  }
+  .picker-right { margin-left: 18px; flex: 1; }
+  .slot-lbl {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #606676;
+    margin-bottom: 6px;
+  }
+  .slot-row { display: flex; align-items: center; margin-bottom: 12px; }
+  .slot-preview {
+    width: 56px;
+    height: 24px;
+    border-radius: 6px;
+    background: #3b82f6;
+    border: 1.2px solid #b4baca;
+  }
+  .slot-hex {
+    margin-left: 8px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #181a20;
+  }
+  .btn-reset {
+    margin-left: auto;
+    width: 58px;
+    height: 24px;
+    border-radius: 6px;
+    background: #ffffff;
+    font-size: 11px;
+    font-weight: 600;
+    color: #181a20;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .presets-grid {
+    display: grid;
+    grid-template-columns: repeat(6, 20px);
+    gap: 8px 12px;
+  }
+  .preset { width: 20px; height: 20px; border-radius: 50%; }
+  .preset.selected { box-shadow: 0 0 0 2px #181a20; }
+
+  .sc-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+  }
+  .sc-title { font-size: 10.5px; font-weight: 600; color: #606676; }
+  .sc-reset {
+    width: 58px;
+    height: 19px;
+    border-radius: 5px;
+    background: #ffffff;
+    border: 1px solid #b4baca;
+    font-size: 10px;
+    font-weight: 600;
+    color: #181a20;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .sc-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 128px);
+    gap: 6px 7px;
+  }
+  .sc-item {
+    width: 128px;
+    height: 26px;
+    border-radius: 6px;
+    background: #ffffff;
+    border: 1px solid #b4baca;
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    font-size: 10.5px;
+  }
+  .sc-k { color: #606676; }
+  .sc-v { color: #181a20; font-weight: 800; margin-left: 3px; }
+</style>
+</head>
+<body>
+  <div class="hud-pill">
+    <div class="mode-btn">DRAW</div>
+    <div class="tools">
+      <div class="tool-btn">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <line x1="4" y1="14" x2="13" y2="5" stroke="#181a20" stroke-width="2.2" stroke-linecap="round" />
+          <line x1="3" y1="15" x2="5" y2="13" stroke="#181a20" stroke-width="1.4" stroke-linecap="round" />
+        </svg>
+      </div>
+      <div class="tool-btn">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <line x1="5.5" y1="11.5" x2="13" y2="4" stroke="#181a20" stroke-width="3.4" stroke-linecap="round" />
+          <line x1="3" y1="15" x2="14" y2="15" stroke="#181a20" stroke-width="1.8" stroke-linecap="round" />
+        </svg>
+      </div>
+      <div class="tool-btn active">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <line x1="3.5" y1="14.5" x2="14" y2="4" stroke="#3b82f6" stroke-width="1.8" stroke-linecap="round" />
+          <polyline points="9.5,4 14,4 14,8.5" stroke="#3b82f6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </div>
+      <div class="tool-btn">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <line x1="3.5" y1="14.5" x2="14.5" y2="3.5" stroke="#181a20" stroke-width="1.8" stroke-linecap="round" />
+          <circle cx="3.5" cy="14.5" r="1.8" fill="#181a20" />
+          <circle cx="14.5" cy="3.5" r="1.8" fill="#181a20" />
+        </svg>
+      </div>
+      <div class="tool-btn">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <rect x="3" y="4" width="12" height="10" rx="1.5" stroke="#181a20" stroke-width="1.7" />
+        </svg>
+      </div>
+      <div class="tool-btn">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <circle cx="9" cy="9" r="5.5" stroke="#181a20" stroke-width="1.7" />
+        </svg>
+      </div>
+      <div class="tool-btn">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <polygon points="3.5,11 10,4 15,8.5 8.5,15" stroke="#181a20" stroke-width="1.6" stroke-linejoin="round" />
+          <line x1="6.5" y1="8" x2="11.5" y2="12" stroke="#181a20" stroke-width="1.4" />
+          <line x1="8.5" y1="15" x2="14.5" y2="15" stroke="#181a20" stroke-width="1.5" stroke-linecap="round" />
+        </svg>
+      </div>
+    </div>
+    <div class="swatches">
+      <div class="swatch" style="background:#3b82f6"></div>
+      <div class="swatch" style="background:#ef4444"></div>
+      <div class="swatch" style="background:#22c55e"></div>
+      <div class="swatch selected" style="background:#3b82f6"></div>
+      <div class="swatch" style="background:#facc15"></div>
+      <div class="swatch" style="background:#a855f7"></div>
+    </div>
+    <div class="actions">
+      <div class="act-btn">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <path d="M 3.5 7.5 L 10.5 7.5 Q 15 7.5 15 11.5 Q 15 14.5 10 14.5 L 6 14.5" stroke="#181a20" stroke-width="1.7" stroke-linecap="round" />
+          <polyline points="6.5,4.5 3.5,7.5 6.5,10.5" stroke="#181a20" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </div>
+      <div class="act-btn">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <line x1="3.5" y1="5" x2="14.5" y2="5" stroke="#181a20" stroke-width="1.6" stroke-linecap="round" />
+          <line x1="7" y1="3" x2="11" y2="3" stroke="#181a20" stroke-width="1.6" stroke-linecap="round" />
+          <rect x="4.8" y="5.5" width="8.4" height="9.5" rx="1.2" stroke="#181a20" stroke-width="1.5" />
+          <line x1="7.5" y1="8" x2="7.5" y2="12.5" stroke="#181a20" stroke-width="1.3" stroke-linecap="round" />
+          <line x1="10.5" y1="8" x2="10.5" y2="12.5" stroke="#181a20" stroke-width="1.3" stroke-linecap="round" />
+        </svg>
+      </div>
+      <div class="act-btn active">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <circle cx="9" cy="9" r="3.8" stroke="#3b82f6" stroke-width="1.7" />
+          <line x1="9" y1="2.5" x2="9" y2="4.5" stroke="#3b82f6" stroke-width="1.8" stroke-linecap="round" />
+          <line x1="9" y1="13.5" x2="9" y2="15.5" stroke="#3b82f6" stroke-width="1.8" stroke-linecap="round" />
+          <line x1="3.4" y1="5.8" x2="5.1" y2="6.8" stroke="#3b82f6" stroke-width="1.8" stroke-linecap="round" />
+          <line x1="12.9" y1="11.2" x2="14.6" y2="12.2" stroke="#3b82f6" stroke-width="1.8" stroke-linecap="round" />
+          <line x1="3.4" y1="12.2" x2="5.1" y2="11.2" stroke="#3b82f6" stroke-width="1.8" stroke-linecap="round" />
+          <line x1="12.9" y1="6.8" x2="14.6" y2="5.8" stroke="#3b82f6" stroke-width="1.8" stroke-linecap="round" />
+        </svg>
+      </div>
+      <div class="act-btn close">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <line x1="4.5" y1="4.5" x2="13.5" y2="13.5" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" />
+          <line x1="13.5" y1="4.5" x2="4.5" y2="13.5" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" />
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <div class="settings-panel">
+    <div class="sp-header">
+      <div class="sp-title">LOSA SETTINGS</div>
+      <div class="sp-close">
+        <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
+          <line x1="4.5" y1="4.5" x2="13.5" y2="13.5" stroke="#181a20" stroke-width="1.9" stroke-linecap="round" />
+          <line x1="13.5" y1="4.5" x2="4.5" y2="13.5" stroke="#181a20" stroke-width="1.9" stroke-linecap="round" />
+        </svg>
+      </div>
+    </div>
+
+    <div class="row1">
+      <div class="btn accent w-eraser">ERASER: INSTANT</div>
+      <div class="btn w-theme">THEME: LIGHT</div>
+      <div class="btn accent w-dot">DOT: ON</div>
+      <div class="btn w-hud">HUD: SHOW</div>
+      <div class="btn w-pm">-</div>
+      <div class="px-val">4</div>
+      <div class="btn w-pm">+</div>
+    </div>
+
+    <div class="row2">
+      <div class="lbl">APP COLOR:</div>
+      <div class="btn-system">SYSTEM</div>
+      <div class="acc-circles">
+        <div class="acc-circle selected" style="background:#3b82f6"></div>
+        <div class="acc-circle" style="background:#e9643a"></div>
+        <div class="acc-circle" style="background:#22c55e"></div>
+        <div class="acc-circle" style="background:#a855f7"></div>
+        <div class="acc-circle" style="background:#ef4444"></div>
+        <div class="acc-circle" style="background:#06b6d4"></div>
+      </div>
+      <div class="btn-picker-acc">SET FROM PICKER</div>
+    </div>
+
+    <div class="row3">
+      <div class="sv-box"><div class="sv-ring"></div></div>
+      <div class="hue-bar"><div class="hue-ind"></div></div>
+      <div class="picker-right">
+        <div class="slot-lbl">PALETTE SLOT 4 COLOR:</div>
+        <div class="slot-row">
+          <div class="slot-preview"></div>
+          <div class="slot-hex">#3B82F6</div>
+          <div class="btn-reset">RESET</div>
+        </div>
+        <div class="presets-grid">
+          <div class="preset" style="background:#e9643a"></div>
+          <div class="preset" style="background:#ff5252"></div>
+          <div class="preset" style="background:#ef4444"></div>
+          <div class="preset" style="background:#ec4899"></div>
+          <div class="preset" style="background:#a855f7"></div>
+          <div class="preset" style="background:#6366f1"></div>
+          <div class="preset selected" style="background:#3b82f6"></div>
+          <div class="preset" style="background:#06b6d4"></div>
+          <div class="preset" style="background:#14b8a6"></div>
+          <div class="preset" style="background:#22c55e"></div>
+          <div class="preset" style="background:#facc15"></div>
+          <div class="preset" style="background:#ffffff; border: 1px solid #d1d5db;"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="sc-header">
+      <div class="sc-title">SHORTCUTS (CLICK TO REBIND):</div>
+      <div class="sc-reset">RESET</div>
+    </div>
+    <div class="sc-grid">
+      <div class="sc-item"><span class="sc-k">Pass:</span><span class="sc-v">Tab</span></div>
+      <div class="sc-item"><span class="sc-k">Dot:</span><span class="sc-v">d</span></div>
+      <div class="sc-item"><span class="sc-k">HUD:</span><span class="sc-v">h</span></div>
+      <div class="sc-item"><span class="sc-k">Config:</span><span class="sc-v">s</span></div>
+      <div class="sc-item"><span class="sc-k">Undo:</span><span class="sc-v">u</span></div>
+      <div class="sc-item"><span class="sc-k">Redo:</span><span class="sc-v">r</span></div>
+      <div class="sc-item"><span class="sc-k">Clear:</span><span class="sc-v">c</span></div>
+      <div class="sc-item"><span class="sc-k">Swap:</span><span class="sc-v">x</span></div>
+      <div class="sc-item"><span class="sc-k">Pen:</span><span class="sc-v">1</span></div>
+      <div class="sc-item"><span class="sc-k">High:</span><span class="sc-v">2</span></div>
+      <div class="sc-item"><span class="sc-k">Arrow:</span><span class="sc-v">3</span></div>
+      <div class="sc-item"><span class="sc-k">Line:</span><span class="sc-v">4</span></div>
+      <div class="sc-item"><span class="sc-k">Rect:</span><span class="sc-v">5</span></div>
+      <div class="sc-item"><span class="sc-k">Circle:</span><span class="sc-v">6</span></div>
+      <div class="sc-item"><span class="sc-k">Erase:</span><span class="sc-v">7</span></div>
+      <div class="sc-item"><span class="sc-k">Quit:</span><span class="sc-v">q</span></div>
+    </div>
+  </div>
+</body>
+</html>

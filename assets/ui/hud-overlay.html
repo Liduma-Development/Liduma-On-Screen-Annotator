@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=1000, initial-scale=1.0" />
+<title>Losa — Floating HUD &amp; On-Screen Annotations</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    width: 1000px;
+    height: 540px;
+    overflow: hidden;
+    font-family: "Noto Sans", "Inter", system-ui, -apple-system, sans-serif;
+    background:
+      radial-gradient(circle at 18% 22%, rgba(233, 100, 58, 0.16), transparent 42%),
+      radial-gradient(circle at 82% 76%, rgba(59, 130, 246, 0.18), transparent 46%),
+      linear-gradient(135deg, #11131a 0%, #191d28 52%, #131620 100%);
+    position: relative;
+    color: #f5f6fa;
+  }
+
+  /* Subtle desktop window mockup behind the overlay */
+  .desktop-window {
+    position: absolute;
+    left: 64px;
+    top: 84px;
+    width: 872px;
+    height: 416px;
+    border-radius: 14px;
+    background: rgba(24, 27, 36, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    overflow: hidden;
+  }
+  .win-titlebar {
+    height: 36px;
+    background: rgba(30, 34, 45, 0.95);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    display: flex;
+    align-items: center;
+    padding: 0 14px;
+    gap: 8px;
+    font-size: 12px;
+    color: #8f96ad;
+  }
+  .win-dot { width: 10px; height: 10px; border-radius: 50%; }
+  .win-dot.r { background: #ef4444; opacity: 0.8; }
+  .win-dot.y { background: #facc15; opacity: 0.8; }
+  .win-dot.g { background: #22c55e; opacity: 0.8; }
+  .win-title { margin-left: 8px; font-weight: 500; }
+
+  .win-body {
+    padding: 26px 32px;
+    font-family: "JetBrains Mono", "Fira Code", monospace;
+    font-size: 13px;
+    line-height: 1.75;
+    color: #9aa3bd;
+  }
+  .kw { color: #c084fc; }
+  .fn { color: #60a5fa; }
+  .str { color: #4ade80; }
+  .num { color: #fb923c; }
+  .cm { color: #5c637a; }
+
+  /* Annotations layer */
+  .annotations-svg {
+    position: absolute;
+    inset: 0;
+    width: 1000px;
+    height: 540px;
+    pointer-events: none;
+  }
+
+  /* Losa Floating HUD Pill */
+  .hud-pill {
+    position: absolute;
+    top: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 574px;
+    height: 40px;
+    border-radius: 12px;
+    background: rgba(34, 37, 46, 0.96);
+    border: 1.5px solid #e9643a;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+    display: flex;
+    align-items: center;
+    padding: 0 10px;
+  }
+  .mode-btn {
+    width: 54px;
+    height: 26px;
+    border-radius: 7px;
+    background: #e9643a;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    letter-spacing: 0.3px;
+    margin-right: 8px;
+  }
+  .tools {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-right: 8px;
+  }
+  .tool-btn {
+    width: 28px;
+    height: 26px;
+    border-radius: 6px;
+    background: rgba(54, 58, 72, 0.98);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .tool-btn.active {
+    background: rgba(233, 100, 58, 0.25);
+    border: 1.5px solid #e9643a;
+  }
+  .swatches {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-right: 8px;
+  }
+  .swatch {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+  }
+  .swatch.selected {
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.94);
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .act-btn {
+    width: 28px;
+    height: 26px;
+    border-radius: 6px;
+    background: rgba(54, 58, 72, 0.98);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .act-btn.close {
+    width: 26px;
+    background: rgba(120, 40, 44, 0.86);
+  }
+
+  /* Tooltip pill */
+  .tooltip {
+    position: absolute;
+    top: 64px;
+    left: 278px;
+    height: 24px;
+    padding: 0 9px;
+    border-radius: 6px;
+    background: rgba(34, 37, 46, 0.96);
+    border: 1px solid #62687e;
+    font-size: 11px;
+    font-weight: 600;
+    color: #f5f6fa;
+    display: flex;
+    align-items: center;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  }
+
+  /* Hardware-composited dot cursor */
+  .dot-cursor {
+    position: absolute;
+    left: 690px;
+    top: 295px;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+  <div class="desktop-window">
+    <div class="win-titlebar">
+      <div class="win-dot r"></div>
+      <div class="win-dot y"></div>
+      <div class="win-dot g"></div>
+      <span class="win-title">overlay.rs — Liduma On Screen Annotator</span>
+    </div>
+    <div class="win-body">
+      <div><span class="cm">// Hardware-composited dot pointer + zero-alloc cached overlay</span></div>
+      <div><span class="kw">pub fn</span> <span class="fn">render_dot_cursor</span>(radius: <span class="kw">f32</span>, color: Rgba) -&gt; Pixmap {</div>
+      <div>&nbsp;&nbsp;&nbsp;&nbsp;<span class="kw">let</span> dot_r = (brush_width * <span class="num">0.5</span>).max(<span class="num">2.0</span>);</div>
+      <div>&nbsp;&nbsp;&nbsp;&nbsp;fill_circle(&amp;<span class="kw">mut</span> pixmap, tip_x, tip_y, dot_r, color);</div>
+      <div>&nbsp;&nbsp;&nbsp;&nbsp;composite_system_cursor(&amp;<span class="kw">mut</span> pixmap, theme);</div>
+      <div>}</div>
+      <br/>
+      <div><span class="kw">pub fn</span> <span class="fn">toggle_passthrough</span>(&amp;<span class="kw">mut</span> self) {</div>
+      <div>&nbsp;&nbsp;&nbsp;&nbsp;self.passthrough = !self.passthrough;</div>
+      <div>&nbsp;&nbsp;&nbsp;&nbsp;self.sync_input_region(); <span class="cm">// Click-through on Wayland &amp; X11</span></div>
+      <div>}</div>
+    </div>
+  </div>
+
+  <!-- On-screen annotations -->
+  <svg class="annotations-svg" viewBox="0 0 1000 540" fill="none">
+    <!-- Highlight bar -->
+    <line x1="118" y1="196" x2="430" y2="196" stroke="#facc15" stroke-opacity="0.42" stroke-width="16" stroke-linecap="round" />
+    <!-- Rounded rect around code block -->
+    <rect x="102" y="136" width="522" height="128" rx="6" stroke="#3b82f6" stroke-width="3.5" />
+    <!-- Arrow pointing to dot_r -->
+    <path d="M 745 148 L 634 192" stroke="#e9643a" stroke-width="3.5" stroke-linecap="round" />
+    <path d="M 647 177 L 632 193 L 653 196" stroke="#e9643a" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" />
+    <!-- Circle around toggle_passthrough -->
+    <ellipse cx="265" cy="366" rx="178" ry="44" stroke="#22c55e" stroke-width="3.2" />
+    <!-- Freehand Bezier Pen curve -->
+    <path d="M 556 384 C 600 326, 650 320, 690 295" stroke="#e9643a" stroke-width="4" stroke-linecap="round" />
+  </svg>
+
+  <!-- Floating HUD Pill -->
+  <div class="hud-pill">
+    <div class="mode-btn">DRAW</div>
+    <div class="tools">
+      <!-- Pen (Active) -->
+      <div class="tool-btn active">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <line x1="4" y1="14" x2="13" y2="5" stroke="#e9643a" stroke-width="2.2" stroke-linecap="round" />
+          <line x1="3" y1="15" x2="5" y2="13" stroke="#e9643a" stroke-width="1.4" stroke-linecap="round" />
+        </svg>
+      </div>
+      <!-- Highlighter -->
+      <div class="tool-btn">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <line x1="5.5" y1="11.5" x2="13" y2="4" stroke="#f5f6fa" stroke-width="3.4" stroke-linecap="round" />
+          <line x1="3" y1="15" x2="14" y2="15" stroke="#f5f6fa" stroke-width="1.8" stroke-linecap="round" />
+        </svg>
+      </div>
+      <!-- Arrow -->
+      <div class="tool-btn">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <line x1="3.5" y1="14.5" x2="14" y2="4" stroke="#f5f6fa" stroke-width="1.8" stroke-linecap="round" />
+          <polyline points="9.5,4 14,4 14,8.5" stroke="#f5f6fa" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </div>
+      <!-- Line -->
+      <div class="tool-btn">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <line x1="3.5" y1="14.5" x2="14.5" y2="3.5" stroke="#f5f6fa" stroke-width="1.8" stroke-linecap="round" />
+          <circle cx="3.5" cy="14.5" r="1.8" fill="#f5f6fa" />
+          <circle cx="14.5" cy="3.5" r="1.8" fill="#f5f6fa" />
+        </svg>
+      </div>
+      <!-- Rect -->
+      <div class="tool-btn">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <rect x="3" y="4" width="12" height="10" rx="1.5" stroke="#f5f6fa" stroke-width="1.7" />
+        </svg>
+      </div>
+      <!-- Circle -->
+      <div class="tool-btn">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <circle cx="9" cy="9" r="5.5" stroke="#f5f6fa" stroke-width="1.7" />
+        </svg>
+      </div>
+      <!-- Eraser -->
+      <div class="tool-btn">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <polygon points="3.5,11 10,4 15,8.5 8.5,15" stroke="#f5f6fa" stroke-width="1.6" stroke-linejoin="round" />
+          <line x1="6.5" y1="8" x2="11.5" y2="12" stroke="#f5f6fa" stroke-width="1.4" />
+          <line x1="8.5" y1="15" x2="14.5" y2="15" stroke="#f5f6fa" stroke-width="1.5" stroke-linecap="round" />
+        </svg>
+      </div>
+    </div>
+
+    <div class="swatches">
+      <div class="swatch selected" style="background:#e9643a"></div>
+      <div class="swatch" style="background:#ef4444"></div>
+      <div class="swatch" style="background:#22c55e"></div>
+      <div class="swatch" style="background:#3b82f6"></div>
+      <div class="swatch" style="background:#facc15"></div>
+      <div class="swatch" style="background:#a855f7"></div>
+    </div>
+
+    <div class="actions">
+      <!-- Undo -->
+      <div class="act-btn">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <path d="M 3.5 7.5 L 10.5 7.5 Q 15 7.5 15 11.5 Q 15 14.5 10 14.5 L 6 14.5" stroke="#f5f6fa" stroke-width="1.7" stroke-linecap="round" />
+          <polyline points="6.5,4.5 3.5,7.5 6.5,10.5" stroke="#f5f6fa" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </div>
+      <!-- Clear -->
+      <div class="act-btn">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <line x1="3.5" y1="5" x2="14.5" y2="5" stroke="#f5f6fa" stroke-width="1.6" stroke-linecap="round" />
+          <line x1="7" y1="3" x2="11" y2="3" stroke="#f5f6fa" stroke-width="1.6" stroke-linecap="round" />
+          <rect x="4.8" y="5.5" width="8.4" height="9.5" rx="1.2" stroke="#f5f6fa" stroke-width="1.5" />
+          <line x1="7.5" y1="8" x2="7.5" y2="12.5" stroke="#f5f6fa" stroke-width="1.3" stroke-linecap="round" />
+          <line x1="10.5" y1="8" x2="10.5" y2="12.5" stroke="#f5f6fa" stroke-width="1.3" stroke-linecap="round" />
+        </svg>
+      </div>
+      <!-- Settings -->
+      <div class="act-btn">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <circle cx="9" cy="9" r="3.8" stroke="#f5f6fa" stroke-width="1.7" />
+          <line x1="9" y1="2.5" x2="9" y2="4.5" stroke="#f5f6fa" stroke-width="1.8" stroke-linecap="round" />
+          <line x1="9" y1="13.5" x2="9" y2="15.5" stroke="#f5f6fa" stroke-width="1.8" stroke-linecap="round" />
+          <line x1="3.4" y1="5.8" x2="5.1" y2="6.8" stroke="#f5f6fa" stroke-width="1.8" stroke-linecap="round" />
+          <line x1="12.9" y1="11.2" x2="14.6" y2="12.2" stroke="#f5f6fa" stroke-width="1.8" stroke-linecap="round" />
+          <line x1="3.4" y1="12.2" x2="5.1" y2="11.2" stroke="#f5f6fa" stroke-width="1.8" stroke-linecap="round" />
+          <line x1="12.9" y1="6.8" x2="14.6" y2="5.8" stroke="#f5f6fa" stroke-width="1.8" stroke-linecap="round" />
+        </svg>
+      </div>
+      <!-- Close -->
+      <div class="act-btn close">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <line x1="4.5" y1="4.5" x2="13.5" y2="13.5" stroke="#f5f6fa" stroke-width="1.9" stroke-linecap="round" />
+          <line x1="13.5" y1="4.5" x2="4.5" y2="13.5" stroke="#f5f6fa" stroke-width="1.9" stroke-linecap="round" />
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hover Tooltip -->
+  <div class="tooltip">Pen (1)</div>
+
+  <!-- macOS-style Dot Cursor over system arrow -->
+  <div class="dot-cursor">
+    <svg width="36" height="36" viewBox="0 0 36 36" fill="none" style="transform: translate(-8px, -8px);">
+      <circle cx="8" cy="8" r="5" fill="#e9643a" />
+      <path d="M 8 8 L 8 24 L 12.2 19.8 L 15.6 26.5 L 18.2 25.2 L 14.8 18.5 L 20.5 18.5 Z" fill="#ffffff" stroke="#11131a" stroke-width="1.4" stroke-linejoin="round" />
+    </svg>
+  </div>
+</body>
+</html>

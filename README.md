@@ -10,6 +10,19 @@
 
 ---
 
+## Screenshots
+
+<p align="center">
+  <img src="assets/screenshots/hud-draw-dark.png" alt="Losa Floating HUD &amp; On-Screen Annotations" width="820" />
+</p>
+
+<p align="center">
+  <img src="assets/screenshots/settings-dark.png" alt="Losa Settings Panel (Dark Theme)" width="420" />
+  <img src="assets/screenshots/settings-light.png" alt="Losa Settings Panel (Light Theme &amp; Custom Accent)" width="420" />
+</p>
+
+---
+
 ## Features
 
 - **Wayland & X11 Support** — Native `zwlr_layer_shell_v1` overlay on Wayland (Niri, KDE Plasma, Hyprland, Sway, River, etc.) plus a 32-bit ARGB `--x11` fallback.
