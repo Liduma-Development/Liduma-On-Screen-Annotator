@@ -1,172 +1,199 @@
 <!DOCTYPE html>
-<html lang="fa" dir="rtl">
+<html lang="en">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=1200, initial-scale=1.0" />
-<title>Losa Article Cover</title>
+<title>Losa — Text-Free Cover</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
     width: 1200px;
-    height: 630px;
+    height: 675px;
     overflow: hidden;
-    font-family: "Vazirmatn", "Noto Sans Arabic", "Noto Sans", system-ui, sans-serif;
     background:
-      radial-gradient(circle at 18% 22%, rgba(233, 100, 58, 0.24), transparent 46%),
-      radial-gradient(circle at 82% 78%, rgba(59, 130, 246, 0.20), transparent 48%),
-      linear-gradient(135deg, #0f1118 0%, #171b26 55%, #11141d 100%);
-    color: #f5f6fa;
+      radial-gradient(circle at 28% 32%, rgba(233, 100, 58, 0.28), transparent 44%),
+      radial-gradient(circle at 72% 68%, rgba(59, 130, 246, 0.24), transparent 46%),
+      radial-gradient(circle at 50% 50%, rgba(168, 85, 247, 0.10), transparent 55%),
+      linear-gradient(135deg, #0d0f16 0%, #151924 52%, #0f121b 100%);
+    position: relative;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    padding: 56px 68px;
-    position: relative;
+    justify-content: center;
   }
 
-  /* Decorative grid */
+  /* Subtle technical grid */
   .grid-bg {
     position: absolute;
     inset: 0;
     background-image:
-      linear-gradient(rgba(255,255,255,0.03) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(255,255,255,0.03) 1px, transparent 1px);
-    background-size: 40px 40px;
+      linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+    background-size: 42px 42px;
     pointer-events: none;
   }
 
-  .content {
+  /* Full-bleed vector annotations layer */
+  .art-svg {
+    position: absolute;
+    inset: 0;
+    width: 1200px;
+    height: 675px;
+    pointer-events: none;
+  }
+
+  /* Safe-zone center composition (fits desktop split, vitrin, and 150px mobile crop) */
+  .center-stage {
     position: relative;
     z-index: 2;
-    max-width: 650px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 22px;
   }
-  .brand-row {
+
+  .logo-glow {
+    width: 148px;
+    height: 148px;
+    border-radius: 34px;
+    background: rgba(24, 27, 36, 0.72);
+    border: 1.5px solid rgba(233, 100, 58, 0.45);
+    box-shadow:
+      0 0 60px rgba(233, 100, 58, 0.32),
+      0 20px 50px rgba(0, 0, 0, 0.55);
     display: flex;
     align-items: center;
-    gap: 18px;
-    margin-bottom: 24px;
+    justify-content: center;
+    padding: 18px;
   }
-  .logo {
-    width: 72px;
-    height: 72px;
-    border-radius: 18px;
-    box-shadow: 0 12px 28px rgba(233, 100, 58, 0.28);
-  }
-  .brand-name {
-    font-family: "Inter", "Noto Sans", sans-serif;
-    font-size: 28px;
-    font-weight: 800;
-    letter-spacing: -0.4px;
-    color: #e9643a;
-  }
-  .brand-sub {
-    font-family: "Inter", "Noto Sans", sans-serif;
-    font-size: 14px;
-    color: #9aa3bd;
-    margin-top: 2px;
-  }
-
-  h1 {
-    font-size: 44px;
-    font-weight: 800;
-    line-height: 1.35;
-    margin-bottom: 18px;
-    color: #ffffff;
-  }
-  .lead {
-    font-size: 20px;
-    line-height: 1.65;
-    color: #b6bac8;
-    margin-bottom: 28px;
-  }
-
-  .badges {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    direction: ltr;
-    justify-content: flex-end;
-  }
-  .badge {
-    padding: 8px 14px;
-    border-radius: 999px;
-    font-family: "JetBrains Mono", "Inter", monospace;
-    font-size: 13px;
-    font-weight: 600;
-    background: rgba(54, 58, 72, 0.85);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    color: #f5f6fa;
-  }
-  .badge.accent {
-    background: rgba(233, 100, 58, 0.20);
-    border-color: #e9643a;
-    color: #ff9472;
-  }
-
-  /* Right preview card */
-  .preview-stack {
-    position: relative;
-    z-index: 2;
-    width: 410px;
-    height: 430px;
-  }
-  .card {
-    position: absolute;
-    border-radius: 16px;
-    overflow: hidden;
-    border: 1.5px solid rgba(233, 100, 58, 0.65);
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
-    background: #171b24;
-  }
-  .card-back {
-    width: 350px;
-    top: 0;
-    left: 0;
-    opacity: 0.92;
-    border-color: rgba(59, 130, 246, 0.65);
-  }
-  .card-front {
-    width: 370px;
-    bottom: 0;
-    right: 0;
-  }
-  .card img {
-    display: block;
+  .logo-glow img {
     width: 100%;
-    height: auto;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+    border-radius: 20px;
+  }
+
+  /* Minimal text-free floating HUD pill */
+  .mini-hud {
+    height: 44px;
+    padding: 0 14px;
+    border-radius: 13px;
+    background: rgba(34, 37, 46, 0.92);
+    border: 1.5px solid #e9643a;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .hud-tools {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .t-btn {
+    width: 28px;
+    height: 26px;
+    border-radius: 6px;
+    background: rgba(54, 58, 72, 0.98);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .t-btn.active {
+    background: rgba(233, 100, 58, 0.25);
+    border: 1.5px solid #e9643a;
+  }
+  .hud-sep {
+    width: 1px;
+    height: 20px;
+    background: rgba(255, 255, 255, 0.12);
+  }
+  .hud-dots {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .dot {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+  }
+  .dot.sel {
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.94);
   }
 </style>
 </head>
 <body>
   <div class="grid-bg"></div>
 
-  <div class="content">
-    <div class="brand-row">
-      <img class="logo" src="../losa-logo.png" alt="Losa Logo" />
-      <div>
-        <div class="brand-name">Losa</div>
-        <div class="brand-sub">Liduma On Screen Annotator</div>
+  <!-- Pure vector annotations (no text) -->
+  <svg class="art-svg" viewBox="0 0 1200 675" fill="none">
+    <!-- Soft highlighter stroke -->
+    <line x1="250" y1="210" x2="470" y2="210" stroke="#facc15" stroke-opacity="0.28" stroke-width="22" stroke-linecap="round" />
+
+    <!-- Rounded rect frame -->
+    <rect x="275" y="168" width="650" height="338" rx="26" stroke="#3b82f6" stroke-opacity="0.48" stroke-width="3.5" stroke-dasharray="10 8" />
+
+    <!-- Green ellipse -->
+    <ellipse cx="865" cy="430" rx="118" ry="62" stroke="#22c55e" stroke-opacity="0.58" stroke-width="3.5" />
+
+    <!-- Orange arrow pointing toward center -->
+    <path d="M 300 470 L 445 388" stroke="#e9643a" stroke-width="4.5" stroke-linecap="round" />
+    <path d="M 424 382 L 448 386 L 436 408" stroke="#e9643a" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" />
+
+    <!-- Smooth Bezier pen curve with dot cursor at tip -->
+    <path d="M 730 235 C 790 175, 865 182, 912 228" stroke="#e9643a" stroke-width="4.5" stroke-linecap="round" />
+    <circle cx="912" cy="228" r="7" fill="#e9643a" />
+    <path d="M 912 228 L 912 248 L 917 243 L 921 251 L 924 249.5 L 920 241.5 L 927 241.5 Z" fill="#ffffff" stroke="#0d0f16" stroke-width="1.5" stroke-linejoin="round" />
+  </svg>
+
+  <div class="center-stage">
+    <div class="logo-glow">
+      <img src="../losa-logo.png" alt="" />
+    </div>
+
+    <div class="mini-hud">
+      <div class="hud-tools">
+        <div class="t-btn active">
+          <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
+            <line x1="4" y1="14" x2="13" y2="5" stroke="#e9643a" stroke-width="2.2" stroke-linecap="round" />
+            <line x1="3" y1="15" x2="5" y2="13" stroke="#e9643a" stroke-width="1.4" stroke-linecap="round" />
+          </svg>
+        </div>
+        <div class="t-btn">
+          <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
+            <line x1="5.5" y1="11.5" x2="13" y2="4" stroke="#f5f6fa" stroke-width="3.2" stroke-linecap="round" />
+            <line x1="3" y1="15" x2="14" y2="15" stroke="#f5f6fa" stroke-width="1.8" stroke-linecap="round" />
+          </svg>
+        </div>
+        <div class="t-btn">
+          <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
+            <line x1="3.5" y1="14.5" x2="14" y2="4" stroke="#f5f6fa" stroke-width="1.8" stroke-linecap="round" />
+            <polyline points="9.5,4 14,4 14,8.5" stroke="#f5f6fa" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </div>
+        <div class="t-btn">
+          <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
+            <rect x="3" y="4" width="12" height="10" rx="1.5" stroke="#f5f6fa" stroke-width="1.7" />
+          </svg>
+        </div>
+        <div class="t-btn">
+          <svg width="16" height="16" viewBox="0 0 18 18" fill="none">
+            <circle cx="9" cy="9" r="5.5" stroke="#f5f6fa" stroke-width="1.7" />
+          </svg>
+        </div>
       </div>
-    </div>
 
-    <h1>حاشیه‌نویسی زنده و فوق‌سریع روی صفحه در لینوکس</h1>
-    <p class="lead">
-      ابزار متن‌باز نوشته‌شده با زبان Rust برای طراحی و نشانه‌گذاری مستقیم روی دسکتاپ Wayland و X11؛ با نشانگر نقطه‌ای سخت‌افزاری، انتخاب‌گر رنگ و کلیدهای میانبر کاملاً سفارشی.
-    </p>
+      <div class="hud-sep"></div>
 
-    <div class="badges">
-      <span class="badge accent">Rust</span>
-      <span class="badge">Wayland (zwlr_layer_shell_v1)</span>
-      <span class="badge">X11</span>
-      <span class="badge">GPL-3.0</span>
-    </div>
-  </div>
-
-  <div class="preview-stack">
-    <div class="card card-back">
-      <img src="../screenshots/settings-dark.png" alt="Settings Dark" />
-    </div>
-    <div class="card card-front">
-      <img src="../screenshots/hud-draw-dark.png" alt="HUD Overlay" />
+      <div class="hud-dots">
+        <div class="dot sel" style="background:#e9643a"></div>
+        <div class="dot" style="background:#ef4444"></div>
+        <div class="dot" style="background:#22c55e"></div>
+        <div class="dot" style="background:#3b82f6"></div>
+        <div class="dot" style="background:#facc15"></div>
+        <div class="dot" style="background:#a855f7"></div>
+      </div>
     </div>
   </div>
 </body>

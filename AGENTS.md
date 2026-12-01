@@ -17,7 +17,7 @@ It provides:
   - `assets/ui/settings-dark.html` — Full Settings panel in Dark theme (`#E9643A` accent) with general toggles, App Color row, Photoshop-style SV + Hue color picker, 12 palette presets, and 4x4 customizable shortcuts grid.
   - `assets/ui/settings-light.html` — Full Settings panel in Light theme with custom `#3B82F6` blue accent.
 - Captured PNG screenshots from the HTML files via headless Firefox into `assets/screenshots/` (`hud-draw-dark.png`, `settings-dark.png`, `settings-light.png`).
-- Added `assets/ui/article-cover.html` and captured `assets/screenshots/losa-cover.png` (1200x630) for the Najvaei.ir blog article.
+- Added `assets/ui/article-cover.html` and captured text-free, safe-zone-centered `assets/screenshots/losa-cover.png` (1200x675) for the Najvaei.ir blog article (vitrin, post cards, and mobile UI).
 - Embedded the screenshots in a new `## Screenshots` section in `README.md`.
 
 ### 2026-11-28 — Updated Logo & System Tray Icon (`Glossy Screen Annotation Icon.png`)
